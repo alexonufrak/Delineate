@@ -431,8 +431,12 @@ document.addEventListener('pointerdown', (event) => {
 const CHEVRON = '<svg width="8" height="5" viewBox="0 0 8 5" fill="none"><path d="M1 1l3 3 3-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const ELLIPSIS = '<svg width="14" height="4" viewBox="0 0 14 4" fill="currentColor"><circle cx="2" cy="2" r="1.5"/><circle cx="7" cy="2" r="1.5"/><circle cx="12" cy="2" r="1.5"/></svg>';
 const HOME = '<svg width="13" height="12" viewBox="0 0 13 12" fill="none"><path d="M5 2.5L1.5 6 5 9.5M2 6h6.5a3 3 0 013 3v1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const LOCK = '<svg width="12" height="13" viewBox="0 0 12 13" fill="none"><rect x="2" y="5.75" width="8" height="5.75" rx="1.6" stroke="currentColor" stroke-width="1.4"/><path d="M4 5.5V4a2 2 0 014 0v1.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+const UNLOCK = '<svg width="12" height="13" viewBox="0 0 12 13" fill="none"><rect x="2" y="5.75" width="8" height="5.75" rx="1.6" stroke="currentColor" stroke-width="1.4"/><path d="M4 5.5V4a2 2 0 013.8-.9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 const TUCK = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2.5 6h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
 const UNTUCK = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><rect x="2.25" y="2.25" width="7.5" height="7.5" rx="2" stroke="currentColor" stroke-width="1.5"/></svg>';
+const STACK = '<svg width="13" height="13" viewBox="0 0 13 13" fill="none"><path d="M6.5 1.6l5 2.6-5 2.6-5-2.6 5-2.6z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M1.8 6.6l4.7 2.4 4.7-2.4M1.8 8.9l4.7 2.4 4.7-2.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const SPREAD = '<svg width="13" height="13" viewBox="0 0 13 13" fill="none"><rect x="1.4" y="2.4" width="4.2" height="8.2" rx="1.3" stroke="currentColor" stroke-width="1.4"/><rect x="7.4" y="2.4" width="4.2" height="8.2" rx="1.3" stroke="currentColor" stroke-width="1.4"/></svg>';
 const PLUS = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M6 1.5v9M1.5 6h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
 
 function anchorBelow(button) {
@@ -458,7 +462,10 @@ function addBlock(data) {
     </div>
     <div class="stack"></div>
     <div class="panels"></div>
-    <button class="add-panel" title="Add another diagram from this text">${PLUS}</button>`;
+    <div class="tools">
+      <button class="add-panel" title="Add another diagram from this text">${PLUS}</button>
+      <button class="stack-all"></button>
+    </div>`;
 
   const block = {
     data: { id: data.id, x: data.x, y: data.y },
@@ -500,6 +507,11 @@ function addBlock(data) {
     block.follow = false;
     updateFollow(block, { animate: true });
   });
+  block.stackAll = el.querySelector('.stack-all');
+  block.stackAll.addEventListener('click', () => {
+    // Stacks every open diagram; once they are all stacked, the same button opens them all.
+    changeCollapsed(block, block.panels, block.panels.some((panel) => !panel.data.collapsed));
+  });
   el.querySelector('.add-panel').addEventListener('click', (event) => {
     post({ type: 'addPanel', id: data.id, ...anchorBelow(event.currentTarget) });
   });
@@ -539,6 +551,8 @@ function addPanel(block, data) {
         <button class="kind" title="Diagram type"><span class="kind-label"></span>${CHEVRON}</button>
         <span class="pill-title"></span>
         <span class="status"></span>
+        <span class="stale-note">Notes changed</span>
+        <button class="lock"></button>
         <button class="tuck" title="Tuck into the stack">${TUCK}</button>
         <button class="more" title="More">${ELLIPSIS}</button>
       </div>
@@ -554,6 +568,7 @@ function addPanel(block, data) {
     kindLabel: el.querySelector('.kind-label'),
     pillTitle: el.querySelector('.pill-title'),
     tuck: el.querySelector('.tuck'),
+    lock: el.querySelector('.lock'),
     status: el.querySelector('.status'),
     renderToken: 0,
   };
@@ -580,7 +595,12 @@ function addPanel(block, data) {
   });
   panel.diagram.addEventListener('pointerdown', (event) => startDrag(block, event));
 
+  panel.lock.addEventListener('click', (event) => {
+    event.stopPropagation();
+    post({ type: 'lock', ...ids, locked: !panel.data.locked });
+  });
   paintKind(panel);
+  paintLock(panel);
   paintStatus(panel, data.status || 'idle', data.error);
   if (data.source) draw(panel, data.source);
   else showBlank(panel);
@@ -641,13 +661,121 @@ function fitThumb(panel) {
   });
 }
 
-function setCollapsed(panel, collapsed, { report = true } = {}) {
-  if (Boolean(panel.data.collapsed) === collapsed) return;
-  panel.data.collapsed = collapsed;
-  seat(panel);
-  paintTitle(panel.block);
-  drawRail(panel.block);
-  if (report) post({ type: 'collapsed', id: panel.block.data.id, panel: panel.data.id, collapsed });
+function setCollapsed(panel, collapsed, options) {
+  changeCollapsed(panel.block, [panel], collapsed, options);
+}
+
+// ---------------------------------------------------------------- tucking and opening, in motion
+
+// Tucking a diagram doesn't swap a big card for a small one. The diagram itself flies to the
+// stack, shrinking as it goes, and lands as its thumbnail; opening one grows it back out of
+// the pile. Everything it leaves behind or pushes aside glides to its new place.
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const SPRING = 'cubic-bezier(0.22, 1.16, 0.36, 1)';
+const GLIDE = 'cubic-bezier(0.3, 0, 0.15, 1)';
+const MORPH_MS = 480;
+const STAGGER_MS = 55;
+
+function changeCollapsed(block, candidates, collapsed, { report = true } = {}) {
+  const changing = candidates.filter((panel) => Boolean(panel.data.collapsed) !== collapsed);
+  if (!changing.length) return;
+  const moving = !reduceMotion.matches && block.el.isConnected;
+
+  let before = null;
+  const ghosts = new Map();
+  if (moving) {
+    // Settle anything still in flight, so positions are measured at rest.
+    block.el.getAnimations({ subtree: true }).forEach((animation) => animation.finish());
+    block.el.querySelectorAll('.ghost').forEach((ghost) => ghost.remove());
+    before = measureLayout(block);
+    if (collapsed) changing.forEach((panel) => ghosts.set(panel, ghostOf(panel, block, before.get(panel.diagram))));
+  }
+
+  changing.forEach((panel) => {
+    panel.data.collapsed = collapsed;
+    seat(panel);
+    if (report) post({ type: 'collapsed', id: block.data.id, panel: panel.data.id, collapsed });
+  });
+  paintTitle(block);
+  drawRail(block);
+  if (moving) morph(block, changing, collapsed, before, ghosts);
+}
+
+function measureLayout(block) {
+  const rects = new Map();
+  block.panels.forEach((panel) => rects.set(panel.diagram, panel.diagram.getBoundingClientRect()));
+  const tools = block.el.querySelector('.tools');
+  rects.set(tools, tools.getBoundingClientRect());
+  return rects;
+}
+
+// A stand-in for a diagram at the size and place it has right now. It is what flies to the
+// stack, so the real element can already be sitting there as a thumbnail.
+function ghostOf(panel, block, rect) {
+  const origin = block.el.getBoundingClientRect();
+  const ghost = panel.diagram.cloneNode(true);
+  ghost.classList.add('ghost');
+  // A cloned frame would load the prototype a second time. A blank sheet stands in for it.
+  ghost.querySelectorAll('iframe').forEach((frame) => frame.replaceWith(Object.assign(document.createElement('div'), { className: 'ghost-sheet' })));
+  // Ids stay: Mermaid scopes each diagram's colours to its SVG's id.
+  Object.assign(ghost.style, {
+    left: `${(rect.left - origin.left) / view.k}px`,
+    top: `${(rect.top - origin.top) / view.k}px`,
+    width: `${rect.width / view.k}px`,
+    height: `${rect.height / view.k}px`,
+  });
+  block.el.appendChild(ghost);
+  return ghost;
+}
+
+function morph(block, changing, collapsed, before, ghosts) {
+  const k = view.k;
+  const play = (el, frames, options) => el.animate(frames, { duration: MORPH_MS, fill: 'backwards', ...options });
+
+  before.forEach((first, el) => {
+    if (!el.isConnected) return;
+    const last = el.getBoundingClientRect();
+    const dx = (first.left - last.left) / k;
+    const dy = (first.top - last.top) / k;
+    const panel = changing.find((candidate) => candidate.diagram === el);
+
+    if (!panel) {
+      // A neighbour: glide from where it was to where it is now.
+      if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+        play(el, [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { easing: SPRING });
+      }
+      return;
+    }
+
+    const delay = changing.indexOf(panel) * STAGGER_MS;
+    if (collapsed) {
+      // The full diagram flies to the pile and shrinks to the thumbnail's width, thinning out
+      // as it arrives, while the thumbnail pops in underneath it.
+      const ghost = ghosts.get(panel);
+      const scale = last.width / first.width;
+      play(ghost, [
+        { transform: 'none', opacity: 1 },
+        { opacity: 1, offset: 0.6 },
+        { transform: `translate(${-dx}px, ${-dy}px) scale(${scale})`, opacity: 0 },
+      ], { delay, easing: GLIDE, fill: 'both' }).finished.then(() => ghost.remove(), () => ghost.remove());
+      play(el, [
+        { opacity: 0, transform: 'scale(0.8)' },
+        { opacity: 0, transform: 'scale(0.8)', offset: 0.5 },
+        { opacity: 1, transform: 'none' },
+      ], { delay, duration: MORPH_MS + 160, easing: SPRING });
+    } else {
+      // The diagram grows out of its thumbnail's spot, with a little overshoot as it lands.
+      const scale = first.width / last.width;
+      play(el, [
+        { transform: `translate(${dx}px, ${dy}px) scale(${scale})`, opacity: 0.5 },
+        { opacity: 1, offset: 0.35 },
+        { transform: 'none', opacity: 1 },
+      ], { delay, duration: MORPH_MS + 60, easing: SPRING });
+    }
+  });
+
+  // The connectors are redrawn for the new layout; they fade in once things have landed.
+  play(block.rail, [{ opacity: 0 }, { opacity: 0, offset: 0.55 }, { opacity: 1 }], { duration: MORPH_MS + 120 });
 }
 
 // ---------------------------------------------------------------- connectors
@@ -657,7 +785,14 @@ function setCollapsed(panel, collapsed, { report = true } = {}) {
 const RAIL_Y = 22;
 const CARD_WIDTH = 340;
 
+function paintTools(block) {
+  const anyOpen = block.panels.some((panel) => !panel.data.collapsed);
+  block.stackAll.innerHTML = anyOpen ? STACK : SPREAD;
+  block.stackAll.title = anyOpen ? 'Stack all diagrams' : 'Open all diagrams';
+}
+
 function drawRail(block) {
+  paintTools(block);
   const items = [];
   if (block.stack.children.length) {
     items.push({ x: block.stack.offsetLeft, working: block.panels.some((p) => p.data.collapsed && p.data.status === 'working') });
@@ -754,6 +889,18 @@ function paintKind(panel) {
   panel.kindLabel.textContent = drawn ? `Auto · ${drawn}` : 'Auto';
 }
 
+// A locked diagram stays as it is while the text changes. If the text has moved on since, it
+// says so, and unlocking brings it up to date.
+function paintLock(panel) {
+  const locked = Boolean(panel.data.locked);
+  panel.el.classList.toggle('locked', locked);
+  panel.el.classList.toggle('stale', locked && Boolean(panel.data.stale));
+  panel.lock.innerHTML = locked ? LOCK : UNLOCK;
+  panel.lock.title = locked
+    ? 'Locked: this diagram ignores changes to the text. Click to unlock.'
+    : 'Lock this diagram so changes to the text leave it alone';
+}
+
 function paintStatus(panel, status, error) {
   const changed = panel.data.status !== status;
   panel.data.status = status;
@@ -822,7 +969,8 @@ function applyView({ animate = false } = {}) {
   const step = 24 * view.k * (view.k < 0.5 ? 2 : 1);
   viewport.style.backgroundSize = `${step}px ${step}px`;
   viewport.style.backgroundPosition = `${view.x}px ${view.y}px`;
-  blocks.forEach((block) => updateFollow(block));
+  // On an animated zoom the following inputs ease along with the canvas instead of snapping.
+  blocks.forEach((block) => updateFollow(block, { animate }));
   clearTimeout(viewTimer);
   const framed = autoFraming;
   viewTimer = setTimeout(() => post({ type: 'view', x: view.x - LEFT_INSET, y: view.y, k: view.k, auto: framed }), 140);
@@ -1015,6 +1163,12 @@ const handlers = {
     if (source) draw(panel, source, { preview });
     else if (!preview) showBlank(panel);
   },
+  setLocked({ panel: id, locked, stale }) {
+    const panel = panels.get(id);
+    if (!panel) return;
+    Object.assign(panel.data, { locked, stale });
+    paintLock(panel);
+  },
   setStatus({ panel: id, status, error }) {
     const panel = panels.get(id);
     if (panel) paintStatus(panel, status, error);
@@ -1036,7 +1190,8 @@ const handlers = {
   },
   // Tucks every diagram of an input into its stack, or opens them all.
   collapseAll({ id, collapsed }) {
-    blocks.get(id)?.panels.forEach((panel) => setCollapsed(panel, collapsed));
+    const block = blocks.get(id);
+    if (block) changeCollapsed(block, block.panels, collapsed);
   },
   restartMockup({ panel: id }) {
     const panel = panels.get(id);
@@ -1125,6 +1280,8 @@ window.Delineate = {
           kind: panel.data.kind,
           status: panel.data.status,
           collapsed: Boolean(panel.data.collapsed),
+          locked: Boolean(panel.data.locked),
+          stale: panel.el.classList.contains('stale'),
           inStack: panel.el.parentNode === block.stack,
           left: panel.el.getBoundingClientRect().left,
           drawn: Boolean(panel.stage.querySelector('svg, iframe')),

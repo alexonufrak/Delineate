@@ -212,6 +212,30 @@ button {
 }
 .diagram:hover .tuck { opacity: 1; }
 .tuck:hover { background: var(--chip); color: var(--ink-2); }
+
+.lock {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  color: var(--ink-3);
+  opacity: 0;
+  transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.diagram:hover .lock { opacity: 1; }
+.lock:hover { background: var(--chip); color: var(--ink-2); }
+.panel.locked .lock { opacity: 1; color: var(--accent); background: var(--accent-soft); }
+.stale-note {
+  display: none;
+  font-size: 12px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.panel.stale .stale-note { display: block; }
+.panel.collapsed .lock,
+.panel.collapsed .stale-note { display: none; }
+.panel.collapsed.locked .pill-title::before { content: "\1F512\FE0E  "; font-size: 9px; }
 .more:hover { background: var(--chip); color: var(--ink-2); }
 
 .editor {
@@ -387,7 +411,20 @@ button {
 .panel.collapsed .blank-note { font-size: 10.5px; max-width: 150px; margin: 0 auto; padding-top: 30px; }
 .panel.collapsed .mock { box-shadow: 0 0 0 2px var(--line); }
 
+/* A diagram in flight to the stack: a copy of it at full size, which the real thumbnail replaces. */
+.ghost {
+  position: absolute !important;
+  z-index: 6;
+  margin: 0;
+  pointer-events: none;
+  transform-origin: 0 0;
+  box-shadow: var(--shadow-lift);
+  will-change: transform, opacity;
+}
+.ghost-sheet { width: 100%; height: 100%; background: #fff; }
+
 .diagram {
+  transform-origin: 0 0;
   position: relative;
   flex: none;
   min-width: 280px;
@@ -493,12 +530,19 @@ button {
   to { transform: translateX(260%); }
 }
 
-/* Adds another diagram drawn from the same text */
-.add-panel {
+/* Beside the last diagram: add another one from the same text, or stack and open them all */
+.tools {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0 0 12px;
+}
+.add-panel,
+.stack-all {
   flex: none;
   width: 28px;
   height: 28px;
-  margin: 8px 0 0 12px;
   border-radius: 50%;
   display: grid;
   place-items: center;
@@ -512,8 +556,11 @@ button {
   transition: opacity 0.15s ease, color 0.15s ease, transform 0.15s ease;
 }
 .block:hover .add-panel,
-.block.selected .add-panel { opacity: 1; }
-.add-panel:hover { color: var(--accent); transform: scale(1.06); }
+.block.selected .add-panel,
+.block:hover .stack-all,
+.block.selected .stack-all { opacity: 1; }
+.add-panel:hover,
+.stack-all:hover { color: var(--accent); transform: scale(1.06); }
 
 /* Empty canvas */
 

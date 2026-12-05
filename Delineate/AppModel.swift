@@ -173,9 +173,11 @@ final class AppModel {
     }
 
     private func payload(for panel: Panel, in block: Block) -> [String: Any] {
-        let rendition = block.rendition(panel.kind)
-        let status = statuses[DrawKey(block: block.id, kind: panel.kind)] ?? .idle
+        let rendition = block.shown(by: panel)
+        let status = panel.isLocked ? .idle : statuses[DrawKey(block: block.id, kind: panel.kind)] ?? .idle
         var payload: [String: Any] = [
+            "locked": panel.isLocked,
+            "stale": block.isStale(panel),
             "id": panel.id.uuidString,
             "kind": panel.kind.rawValue,
             "title": rendition?.title ?? "",
@@ -230,9 +232,11 @@ final class AppModel {
             textChanged(blockID, in: projectID, html: html, text: text)
 
         case "rendered":
+            // A locked diagram redrawing itself says nothing about the run in flight.
             guard let projectID = selectedProjectID, let blockID, let panelID,
-                  let kind = block(blockID, in: projectID)?.panels.first(where: { $0.id == panelID })?.kind
+                  let panel = block(blockID, in: projectID)?.panels.first(where: { $0.id == panelID }), !panel.isLocked
             else { return }
+            let kind = panel.kind
             diagramRendered(DrawKey(block: blockID, kind: kind), ok: message["ok"] as? Bool ?? false, error: message["error"] as? String)
 
         case "retry":
@@ -264,6 +268,12 @@ final class AppModel {
                 block.panels[index].collapsed = collapsed ? true : nil
             }
 
+        case "lock":
+            guard let projectID = selectedProjectID, let blockID, let panelID,
+                  let locked = message["locked"] as? Bool
+            else { return }
+            setLocked(locked, for: panelID, of: blockID, in: projectID)
+
         case "panelMenu":
             guard let blockID, let panelID, let point = point(in: message) else { return }
             showPanelMenu(for: panelID, of: blockID, at: point)
@@ -287,12 +297,13 @@ final class AppModel {
     private func textChanged(_ blockID: UUID, in projectID: UUID, html: String, text: String) {
         store.updateBlock(blockID, in: projectID) { $0.html = html; $0.text = text }
         debounces[blockID]?.cancel()
+        markStale(blockID, in: projectID)
 
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             // Clearing the text clears every diagram drawn from it.
             cancelWork(for: blockID)
             store.updateBlock(blockID, in: projectID) { $0.renditions = [:] }
-            for panel in block(blockID, in: projectID)?.panels ?? [] {
+            for panel in block(blockID, in: projectID)?.livePanels ?? [] {
                 sendIfVisible(projectID, "setDiagram", ["panel": panel.id.uuidString, "source": "", "title": ""])
                 sendIfVisible(projectID, "setStatus", ["panel": panel.id.uuidString, "status": "idle"])
             }
@@ -303,7 +314,8 @@ final class AppModel {
             try? await Task.sleep(for: Self.typingPause)
             guard !Task.isCancelled, let self else { return }
             // One run per distinct type shown beside this input.
-            let kinds = Set(self.block(blockID, in: projectID)?.panels.map(\.kind) ?? [])
+            // One run per distinct type shown beside this input. Locked diagrams sit it out.
+            let kinds = Set(self.block(blockID, in: projectID)?.livePanels.map(\.kind) ?? [])
             for kind in kinds { self.generate(DrawKey(block: blockID, kind: kind), in: projectID) }
         }
     }
@@ -434,7 +446,7 @@ final class AppModel {
 
     /// Stops drawing a type no panel of the block shows any more.
     private func cancelIfUnused(_ key: DrawKey, in projectID: UUID) {
-        guard block(key.block, in: projectID)?.panels.contains(where: { $0.kind == key.kind }) != true else { return }
+        guard block(key.block, in: projectID)?.livePanels.contains(where: { $0.kind == key.kind }) != true else { return }
         generations.removeValue(forKey: key)?.cancel()
         awaitingRender[key] = nil
         statuses[key] = nil
@@ -450,7 +462,7 @@ final class AppModel {
     /// Sends a message to every panel showing this key, if its project is on screen.
     private func send(to key: DrawKey, in projectID: UUID, _ type: String, _ payload: [String: Any]) {
         guard selectedProjectID == projectID else { return }
-        for panel in block(key.block, in: projectID)?.panels ?? [] where panel.kind == key.kind {
+        for panel in block(key.block, in: projectID)?.livePanels ?? [] where panel.kind == key.kind {
             var message = payload
             message["panel"] = panel.id.uuidString
             canvas.send(type, message)
@@ -470,7 +482,9 @@ final class AppModel {
         store.updateBlock(blockID, in: projectID) { block in
             guard let index = block.panels.firstIndex(where: { $0.id == panelID }) else { return }
             block.panels[index].kind = kind
+            block.panels[index].frozen = nil // choosing another type is asking for a new drawing
         }
+        sendIfVisible(projectID, "setLocked", ["panel": panelID.uuidString, "locked": false, "stale": false])
         cancelIfUnused(DrawKey(block: blockID, kind: old), in: projectID)
 
         let key = DrawKey(block: blockID, kind: kind)
@@ -484,6 +498,53 @@ final class AppModel {
         if let message = status.message { statusPayload["error"] = message }
         sendIfVisible(projectID, "setStatus", statusPayload)
         if generations[key] == nil { generate(key, in: projectID) }
+    }
+
+    // MARK: Locking
+
+    /// Locks a diagram as it stands, or lets it follow the text again. A locked diagram keeps
+    /// its own copy, so other diagrams of the same type carry on redrawing without touching it.
+    func setLocked(_ locked: Bool, for panelID: UUID, of blockID: UUID, in projectID: UUID) {
+        guard let block = block(blockID, in: projectID),
+              let panel = block.panels.first(where: { $0.id == panelID }), panel.isLocked != locked
+        else { return }
+        let key = DrawKey(block: blockID, kind: panel.kind)
+
+        if locked {
+            // Only something already drawn can be locked.
+            guard let current = block.rendition(panel.kind), !current.source.isEmpty else { return }
+            store.updateBlock(blockID, in: projectID) { block in
+                guard let index = block.panels.firstIndex(where: { $0.id == panelID }) else { return }
+                block.panels[index].frozen = current
+            }
+            cancelIfUnused(key, in: projectID)
+            sendIfVisible(projectID, "setDiagram", ["panel": panelID.uuidString, "source": current.source, "title": current.title])
+            sendIfVisible(projectID, "setStatus", ["panel": panelID.uuidString, "status": "idle"])
+            sendIfVisible(projectID, "setLocked", ["panel": panelID.uuidString, "locked": true, "stale": self.block(blockID, in: projectID).map { $0.isStale($0.panels.first { $0.id == panelID }!) } ?? false])
+            return
+        }
+
+        store.updateBlock(blockID, in: projectID) { block in
+            guard let index = block.panels.firstIndex(where: { $0.id == panelID }) else { return }
+            block.panels[index].frozen = nil
+        }
+        // Back to the live drawing for its type, redrawn if the text moved on while it was locked.
+        let live = self.block(blockID, in: projectID)?.rendition(panel.kind)
+        let status = statuses[key] ?? .idle
+        sendIfVisible(projectID, "setLocked", ["panel": panelID.uuidString, "locked": false, "stale": false])
+        sendIfVisible(projectID, "setDiagram", ["panel": panelID.uuidString, "source": live?.source ?? "", "title": live?.title ?? ""])
+        var statusPayload: [String: Any] = ["panel": panelID.uuidString, "status": status.name]
+        if let message = status.message { statusPayload["error"] = message }
+        sendIfVisible(projectID, "setStatus", statusPayload)
+        if generations[key] == nil { generate(key, in: projectID) }
+    }
+
+    /// Tells each locked diagram of a block whether the text has changed since it was locked.
+    private func markStale(_ blockID: UUID, in projectID: UUID) {
+        guard let block = block(blockID, in: projectID) else { return }
+        for panel in block.panels where panel.isLocked {
+            sendIfVisible(projectID, "setLocked", ["panel": panel.id.uuidString, "locked": true, "stale": block.isStale(panel)])
+        }
     }
 
     func addPanel(_ kind: DiagramKind, to blockID: UUID, in projectID: UUID) {
@@ -527,9 +588,10 @@ final class AppModel {
 
     private func showPanelMenu(for panelID: UUID, of blockID: UUID, at point: NSPoint) {
         guard let projectID = selectedProjectID, let block = block(blockID, in: projectID),
-              let kind = block.panels.first(where: { $0.id == panelID })?.kind
+              let panel = block.panels.first(where: { $0.id == panelID })
         else { return }
-        let rendition = block.rendition(kind)
+        let kind = panel.kind
+        let rendition = block.shown(by: panel)
         let hasDiagram = !(rendition?.source ?? "").isEmpty
         let name = rendition?.title ?? ""
         let menu = NSMenu()
@@ -538,8 +600,13 @@ final class AppModel {
         let redraw = ActionMenuItem("Redraw", symbol: "arrow.clockwise") { [weak self] in
             self?.generate(DrawKey(block: blockID, kind: kind), in: projectID, force: true)
         }
-        redraw.isEnabled = block.notes.count >= Self.minimumCharacters
+        redraw.isEnabled = block.notes.count >= Self.minimumCharacters && !panel.isLocked
         menu.addItem(redraw)
+        let lock = ActionMenuItem(panel.isLocked ? "Unlock" : "Lock", symbol: panel.isLocked ? "lock.open" : "lock") { [weak self] in
+            self?.setLocked(!panel.isLocked, for: panelID, of: blockID, in: projectID)
+        }
+        lock.isEnabled = panel.isLocked || hasDiagram
+        menu.addItem(lock)
         menu.addItem(.separator())
 
         let source = rendition?.source ?? ""
@@ -624,7 +691,7 @@ final class AppModel {
             let spot = await canvas.call("return window.Delineate.spotBelow(id)", arguments: ["id": blockID.uuidString]) as? [String: Any]
             guard var copy = block(blockID, in: projectID) else { return }
             copy.id = UUID()
-            copy.panels = copy.panels.map { Panel(kind: $0.kind, collapsed: $0.collapsed) }
+            copy.panels = copy.panels.map { Panel(kind: $0.kind, collapsed: $0.collapsed, frozen: $0.frozen) }
             copy.x = spot?["x"] as? Double ?? copy.x + 40
             copy.y = spot?["y"] as? Double ?? copy.y + 40
             store.update(projectID) { $0.blocks.append(copy) }

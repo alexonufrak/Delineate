@@ -8,6 +8,7 @@ import WebKit
 ///   DELINEATE_SNAPSHOT_AFTER   seconds to wait before the snapshot (default 4)
 ///   DELINEATE_FIT              zoom to fit before the snapshot
 ///   DELINEATE_PAN              at actual size, pan sideways by this many points before the snapshot
+///   DELINEATE_MOTION           "tuck:260" or "open:260": capture the stack animation part-way through
 ///   DELINEATE_APPEARANCE       "dark" or "light"
 ///   DELINEATE_SCRIPT           run the scripted editing scenario and write its checks to this path
 ///   DELINEATE_QUIT             quit after the snapshot
@@ -40,6 +41,13 @@ enum DebugHooks {
                 _ = await model.canvas.call("window.Delineate.debugPan(dx, 0)", arguments: ["dx": pan])
             }
             try? await Task.sleep(for: .milliseconds(600))
+            // "tuck:260" or "open:260": stack or open the first input's diagrams and capture
+            // that many milliseconds into the animation.
+            if let motion = environment["DELINEATE_MOTION"]?.split(separator: ":"), motion.count == 2,
+               let wait = Int(motion[1]), let first = model.selectedProject?.blocks.first {
+                model.canvas.send("collapseAll", ["id": first.id.uuidString, "collapsed": motion[0] == "tuck"])
+                try? await Task.sleep(for: .milliseconds(wait))
+            }
             await snapshot(model.canvas.webView, to: path)
             let report: [String: Any] = [
                 "canvas": await model.canvas.call("return window.Delineate.debugState()") ?? [:],
@@ -293,6 +301,47 @@ enum DebugHooks {
             await pause(1)
         }
 
+        // 15. Locking: a locked diagram, and a locked mockup, sit out an edit that redraws the rest.
+        if let live = block(first), live.panels.count == 3 {
+            let (sequencePanel, autoPanel, mockPanel) = (live.panels[0], live.panels[1], live.panels[2])
+            let lockedSource = live.rendition(autoPanel.kind)?.source ?? ""
+            model.setLocked(true, for: autoPanel.id, of: first, in: projectID)
+            model.setLocked(true, for: mockPanel.id, of: first, in: projectID)
+            before = model.requestCount
+            type(first, edited.replacingOccurrences(of: "</ul>", with: "<li>finally close the ticket</li><li>send a satisfaction survey</li></ul>"))
+            await pause(1.5) // let the edit arrive and its run start
+            var waited = 0.0
+            while waited < 60, !(model.isSettled(first) && block(first)?.isCurrent(sequencePanel.kind) == true) {
+                await pause(0.25)
+                waited += 0.25
+            }
+            await pause(0.6)
+            let after = block(first)
+            let lockedPanels = await panels(first)
+            check("a locked diagram and a locked mockup ignore an edit that redraws the rest",
+                  model.requestCount == before + 1
+                    && after?.panels[1].frozen?.source == lockedSource && after?.isStale(after!.panels[1]) == true
+                    && source(first, .sequence).lowercased().contains("survey")
+                    && lockedPanels.count == 3 && lockedPanels[1]["locked"] as? Bool == true && lockedPanels[1]["stale"] as? Bool == true
+                    && lockedPanels[2]["locked"] as? Bool == true && lockedPanels[0]["locked"] as? Bool == false,
+                  "requests +\(model.requestCount - before) for 3 diagrams, 2 of them locked")
+
+            before = model.requestCount
+            model.setLocked(false, for: autoPanel.id, of: first, in: projectID)
+            waited = 0
+            while waited < 60, !(model.isSettled(first) && block(first)?.isCurrent(autoPanel.kind) == true) {
+                await pause(0.25)
+                waited += 0.25
+            }
+            await pause(0.6)
+            let unlocked = await panels(first)
+            check("unlocking brings a diagram up to date with the text",
+                  model.requestCount == before + 1 && block(first)?.panels[1].isLocked == false
+                    && source(first, autoPanel.kind).lowercased().contains("survey")
+                    && unlocked[1]["locked"] as? Bool == false && unlocked[1]["stale"] as? Bool == false,
+                  "requests +\(model.requestCount - before)")
+        }
+
         // 12. Tucking a diagram into the stack, and the input following a wide row of diagrams.
         if let tucked = block(first)?.panels.first?.id {
             model.zoom("actual")
@@ -310,7 +359,7 @@ enum DebugHooks {
                   "card at \(followedLeft), block is \(Int(blockRight - cardHome)) wide")
             // Zoomed in to 200%, the following input must not grow past its size at 100%.
             model.zoom("in"); model.zoom("in"); model.zoom("in"); model.zoom("in")
-            await pause(0.8)
+            await pause(1.6)
             let zoomed = (await shown(first)["card"] as? [String: Any]) ?? [:]
             let zoomedWidth = zoomed["width"] as? Double ?? 0
             check("a following input never grows past its normal size when zoomed in",
@@ -325,15 +374,18 @@ enum DebugHooks {
             model.zoom("fit")
             await pause(0.6)
 
-            model.canvas.send("collapseAll", ["id": first.uuidString, "collapsed": true])
-            await pause(0.8)
+            // The real stack-all button under the + button.
+            _ = await model.canvas.call("document.querySelector('.block[data-id=\"' + id + '\"] .stack-all').click()", arguments: ["id": first.uuidString])
+            await pause(1.2)
             let stacked = await panels(first)
             check("diagrams tuck into a stack of thumbnails and the choice is saved",
                   stacked.allSatisfy { $0["inStack"] as? Bool == true && $0["drawn"] as? Bool == true }
                     && block(first)?.panels.allSatisfy { $0.collapsed == true } == true,
                   "\(stacked.count) in the stack")
-            model.canvas.send("collapseAll", ["id": first.uuidString, "collapsed": false])
-            await pause(0.8)
+            _ = await model.canvas.call("document.querySelector('.block[data-id=\"' + id + '\"] .stack-all').click()", arguments: ["id": first.uuidString])
+            await pause(1.2)
+            let reopened = await panels(first)
+            check("the same button opens them all again", reopened.allSatisfy { $0["inStack"] as? Bool == false }, "\(reopened.count) open")
             // The real button, clicked the way a pointer clicks it.
             _ = await model.canvas.call("document.querySelector('.panel[data-id=\"' + id + '\"] .tuck').click()", arguments: ["id": tucked.uuidString])
             await pause(0.8)

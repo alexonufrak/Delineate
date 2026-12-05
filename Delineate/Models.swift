@@ -97,6 +97,11 @@ nonisolated struct Panel: Codable, Identifiable, Equatable, Sendable {
     var kind = DiagramKind.auto
     /// Tucked into the input's stack as a thumbnail. Absent means open.
     var collapsed: Bool?
+    /// A locked diagram's own copy of what it showed when it was locked. While this is set the
+    /// panel ignores edits to the text and shows this, whatever the block draws afterwards.
+    var frozen: Rendition?
+
+    var isLocked: Bool { frozen != nil }
 }
 
 /// One input on a canvas: what the person wrote, and the diagrams drawn from it.
@@ -115,6 +120,18 @@ nonisolated struct Block: Codable, Identifiable, Equatable, Sendable {
     var renditions: [String: Rendition] = [:]
 
     func rendition(_ kind: DiagramKind) -> Rendition? { renditions[kind.rawValue] }
+
+    /// What a panel shows: its locked copy if it has one, otherwise the live drawing for its type.
+    func shown(by panel: Panel) -> Rendition? { panel.frozen ?? rendition(panel.kind) }
+
+    /// Panels that follow the text. Locked ones are left out of every redraw.
+    var livePanels: [Panel] { panels.filter { !$0.isLocked } }
+
+    /// Whether a locked panel's copy was drawn from text that has since been edited.
+    func isStale(_ panel: Panel) -> Bool {
+        guard let frozen = panel.frozen else { return false }
+        return frozen.digest != Block.digest(text: notes)
+    }
 
     var notes: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 

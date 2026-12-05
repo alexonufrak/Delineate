@@ -57,19 +57,30 @@ private struct Sidebar: View {
         // Projects slide into and out of the list instead of jumping.
         .animation(.snappy(duration: 0.3), value: model.store.projects.map(\.id))
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Button {
-                created += 1
-                model.newProject()
-            } label: {
-                Label("New Project", systemImage: "plus")
-                    .symbolEffect(.bounce, value: created)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(.rect)
+            HStack(spacing: 4) {
+                SettingsLink {
+                    Image(systemName: "gearshape")
+                        .frame(width: 28, height: 28)
+                        .contentShape(.rect)
+                }
+                .help("Settings (\u{2318},)")
+                .accessibilityLabel("Settings")
+
+                Button {
+                    created += 1
+                    model.newProject()
+                } label: {
+                    Label("New Project", systemImage: "plus")
+                        .symbolEffect(.bounce, value: created)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .frame(height: 28)
+                        .contentShape(.rect)
+                }
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
         }
         .confirmationDialog(
             "Delete \u{201C}\(deleting?.name ?? "")\u{201D}?",

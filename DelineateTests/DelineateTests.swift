@@ -191,3 +191,27 @@ import Testing
         #expect(!block.isCurrent(.wireframe))
     }
 }
+
+@Suite struct LockingTests {
+    @Test func aLockedPanelShowsItsOwnCopyAndKnowsWhenTheTextMovedOn() {
+        var block = Block(x: 0, y: 0, text: "one then two")
+        let drawn = Rendition(title: "Steps", source: "flowchart TD\nA-->B", digest: Block.digest(text: "one then two"))
+        block.renditions[DiagramKind.auto.rawValue] = drawn
+        block.panels[0].frozen = drawn
+
+        #expect(block.livePanels.isEmpty)
+        #expect(!block.isStale(block.panels[0]))
+
+        block.text = "one then two then three"
+        block.renditions[DiagramKind.auto.rawValue] = Rendition(title: "Steps", source: "flowchart TD\nA-->B-->C", digest: Block.digest(text: block.text))
+        #expect(block.shown(by: block.panels[0])?.source == "flowchart TD\nA-->B")
+        #expect(block.isStale(block.panels[0]))
+    }
+
+    @Test func projectsSavedBeforeLockingStillOpen() throws {
+        let json = #"{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","kind":"flowchart"}"#
+        let panel = try JSONDecoder().decode(Panel.self, from: Data(json.utf8))
+        #expect(!panel.isLocked && panel.collapsed == nil)
+    }
+}
+
