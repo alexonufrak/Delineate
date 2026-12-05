@@ -64,24 +64,29 @@ nonisolated enum DiagramPrompt {
     "additionalProperties":false}
     """
 
+    static func system(for kind: DiagramKind) -> String { kind.isMockup ? MockupPrompt.system : system }
+    static func schema(for kind: DiagramKind) -> String { kind.isMockup ? MockupPrompt.schema : schema }
+    /// The field of the answer that carries the source.
+    static func sourceField(for kind: DiagramKind) -> String { kind.isMockup ? "html" : "mermaid" }
+
     static func user(notes: String, kind: DiagramKind, previousSource: String?, repairError: String?) -> String {
         var parts: [String] = []
-        if let keyword = kind.keyword {
+        if kind.isMockup {
+            parts.append("Requested level: \(kind.rawValue)")
+        } else if let keyword = kind.keyword {
             parts.append("Requested type: \(keyword) (\(kind.name))")
         } else {
             parts.append("Requested type: auto")
         }
         if let previousSource, !previousSource.isEmpty {
-            parts.append("Previous diagram:\n<previous>\n\(previousSource)\n</previous>")
+            let name = kind.isMockup ? "prototype" : "diagram"
+            parts.append("Previous \(name):\n<previous>\n\(previousSource)\n</previous>")
         }
         if let repairError, !repairError.isEmpty {
-            parts.append("""
-            Your last answer could not be parsed by Mermaid. Fix the syntax and answer again. The \
-            parser said:
-            <error>
-            \(repairError)
-            </error>
-            """)
+            let problem = kind.isMockup
+                ? "Your last answer did not run: the page reported an error as it loaded. Fix it and answer again. The error was:"
+                : "Your last answer could not be parsed by Mermaid. Fix the syntax and answer again. The parser said:"
+            parts.append("\(problem)\n<error>\n\(repairError)\n</error>")
         }
         parts.append("Notes:\n<notes>\n\(notes)\n</notes>")
         return parts.joined(separator: "\n\n")

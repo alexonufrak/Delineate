@@ -17,7 +17,7 @@ nonisolated struct DiagramResult: Sendable, Equatable {
 }
 
 nonisolated enum ClaudeEvent: Sendable, Equatable {
-    /// Mermaid source so far, cut at the last complete line.
+    /// Source so far, cut at the last complete line.
     case partial(String)
     case finished(DiagramResult)
 }
@@ -41,7 +41,8 @@ nonisolated enum ClaudeError: LocalizedError, Equatable {
 
 /// Runs the Claude Code CLI in print mode and streams back the diagram as it is written.
 nonisolated enum ClaudeRunner {
-    static let timeout: TimeInterval = 120
+    /// A diagram is a few seconds of writing. A prototype is a whole HTML document.
+    static func timeout(for kind: DiagramKind) -> TimeInterval { kind.isMockup ? 300 : 120 }
 
     /// Finds the `claude` binary. Apps launched from Finder don't inherit the shell's PATH,
     /// so the usual install locations are checked directly.
@@ -97,8 +98,8 @@ nonisolated enum ClaudeRunner {
             "--setting-sources", "",
             "--no-session-persistence",
             "--disable-slash-commands",
-            "--system-prompt", DiagramPrompt.system,
-            "--json-schema", DiagramPrompt.schema,
+            "--system-prompt", DiagramPrompt.system(for: request.kind),
+            "--json-schema", DiagramPrompt.schema(for: request.kind),
         ]
     }
 
@@ -131,7 +132,7 @@ nonisolated enum ClaudeRunner {
                     return
                 }
                 let watchdog = Task.detached {
-                    try? await Task.sleep(for: .seconds(timeout))
+                    try? await Task.sleep(for: .seconds(timeout(for: request.kind)))
                     box.terminate()
                 }
                 defer { watchdog.cancel() }
@@ -139,7 +140,7 @@ nonisolated enum ClaudeRunner {
                 try? stdin.fileHandleForWriting.write(contentsOf: Data(prompt.utf8))
                 try? stdin.fileHandleForWriting.close()
 
-                var parser = ClaudeStreamParser()
+                var parser = ClaudeStreamParser(field: DiagramPrompt.sourceField(for: request.kind))
                 do {
                     for try await line in stdout.fileHandleForReading.bytes.lines {
                         for event in parser.consume(line: line) {
@@ -207,10 +208,14 @@ private nonisolated final class ProcessBox: @unchecked Sendable {
 
 /// Reads the CLI's `stream-json` lines. Pure, so it can be tested without launching anything.
 nonisolated struct ClaudeStreamParser {
+    /// The field of the answer that holds the source: `mermaid` for diagrams, `html` for mockups.
+    private let field: String
     private var toolInput = ""
     private var lastPartial = ""
     private(set) var result: DiagramResult?
     private(set) var failure: ClaudeError?
+
+    init(field: String = "mermaid") { self.field = field }
 
     mutating func consume(line: String) -> [ClaudeEvent] {
         guard let data = line.data(using: .utf8),
@@ -231,7 +236,7 @@ nonisolated struct ClaudeStreamParser {
                   let chunk = delta["partial_json"] as? String
             else { return [] }
             toolInput += chunk
-            guard let partial = PartialJSON.string(field: "mermaid", in: toolInput), partial != lastPartial else { return [] }
+            guard let partial = PartialJSON.string(field: field, in: toolInput), partial != lastPartial else { return [] }
             lastPartial = partial
             return [.partial(partial)]
 
@@ -245,7 +250,7 @@ nonisolated struct ClaudeStreamParser {
                 return []
             }
             guard let output = object["structured_output"] as? [String: Any],
-                  let source = output["mermaid"] as? String,
+                  let source = output[field] as? String,
                   !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else {
                 failure = .failed("Claude answered without a diagram.")

@@ -4,6 +4,19 @@ import Foundation
 /// The diagram type a block asks for. `auto` lets the model choose.
 nonisolated enum DiagramKind: String, Codable, CaseIterable, Identifiable, Sendable {
     case auto, flowchart, sequence, state, er, `class`, mindmap, timeline, gantt, journey, quadrant
+    /// Mockups: interactive HTML prototypes at three levels of finish.
+    case wireframe, lofi, hifi
+
+    static let diagrams: [DiagramKind] = allCases.filter { !$0.isMockup }
+    static let mockups: [DiagramKind] = [.wireframe, .lofi, .hifi]
+
+    /// Mockups are written as HTML and run in a frame; everything else is Mermaid.
+    var isMockup: Bool {
+        switch self {
+        case .wireframe, .lofi, .hifi: true
+        default: false
+        }
+    }
 
     var id: String { rawValue }
 
@@ -20,13 +33,16 @@ nonisolated enum DiagramKind: String, Codable, CaseIterable, Identifiable, Senda
         case .gantt: "Gantt"
         case .journey: "Journey"
         case .quadrant: "Quadrant"
+        case .wireframe: "Wireframe"
+        case .lofi: "Lo-fi"
+        case .hifi: "Hi-fi"
         }
     }
 
     /// The Mermaid keyword that opens this kind of diagram.
     var keyword: String? {
         switch self {
-        case .auto: nil
+        case .auto, .wireframe, .lofi, .hifi: nil
         case .flowchart: "flowchart"
         case .sequence: "sequenceDiagram"
         case .state: "stateDiagram-v2"
@@ -53,6 +69,9 @@ nonisolated enum DiagramKind: String, Codable, CaseIterable, Identifiable, Senda
         case .gantt: "chart.bar.xaxis"
         case .journey: "figure.walk"
         case .quadrant: "square.grid.2x2"
+        case .wireframe: "rectangle.dashed"
+        case .lofi: "rectangle.split.2x1"
+        case .hifi: "macwindow"
         }
     }
 }
@@ -66,7 +85,7 @@ nonisolated struct CanvasView: Codable, Equatable, Sendable {
 /// A diagram drawn from a block's text, in one particular type.
 nonisolated struct Rendition: Codable, Equatable, Sendable {
     var title = ""
-    /// Mermaid source of the last version that rendered successfully.
+    /// Mermaid source (or, for a mockup, the HTML document) of the last version that drew successfully.
     var source = ""
     /// Digest of the text this was drawn from. A match means it is still current.
     var digest: String?
@@ -76,6 +95,8 @@ nonisolated struct Rendition: Codable, Equatable, Sendable {
 nonisolated struct Panel: Codable, Identifiable, Equatable, Sendable {
     var id = UUID()
     var kind = DiagramKind.auto
+    /// Tucked into the input's stack as a thumbnail. Absent means open.
+    var collapsed: Bool?
 }
 
 /// One input on a canvas: what the person wrote, and the diagrams drawn from it.

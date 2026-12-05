@@ -91,6 +91,12 @@ final class AppModel {
         !statuses.keys.contains { $0.block == blockID }
     }
 
+    /// Whether Claude is drawing anything in this project right now, on screen or not.
+    func isDrawing(_ project: Project) -> Bool {
+        let blocks = Set(project.blocks.map(\.id))
+        return statuses.contains { blocks.contains($0.key.block) && $0.value == .working }
+    }
+
     // MARK: Projects
 
     func newProject() {
@@ -131,8 +137,15 @@ final class AppModel {
         canvas.send("zoom", ["action": action])
     }
 
+    /// How much of the canvas's left edge the sidebar covers. The canvas runs underneath the
+    /// glass sidebar and frames its contents in what is left.
+    var sidebarInset: Double = 0 {
+        didSet { if sidebarInset != oldValue { canvas.send("insets", ["left": sidebarInset]) } }
+    }
+
     private func loadCanvas() {
         guard canvasReady else { return }
+        canvas.send("insets", ["left": sidebarInset])
         // Reloading the page drops any render it still owed an answer for, so diagrams waiting
         // on that answer are accepted as they are.
         for (key, pending) in awaitingRender { commit(pending, for: key) }
@@ -168,6 +181,7 @@ final class AppModel {
             "title": rendition?.title ?? "",
             "source": rendition?.source ?? "",
             "status": status.name,
+            "collapsed": panel.collapsed ?? false,
         ]
         if let message = status.message { payload["error"] = message }
         return payload
@@ -239,6 +253,15 @@ final class AppModel {
             guard let projectID = selectedProjectID, let blockID, let point = point(in: message) else { return }
             showKindMenu(at: point, checked: nil) { [weak self] kind in
                 self?.addPanel(kind, to: blockID, in: projectID)
+            }
+
+        case "collapsed":
+            guard let projectID = selectedProjectID, let blockID, let panelID,
+                  let collapsed = message["collapsed"] as? Bool
+            else { return }
+            store.updateBlock(blockID, in: projectID) { block in
+                guard let index = block.panels.firstIndex(where: { $0.id == panelID }) else { return }
+                block.panels[index].collapsed = collapsed ? true : nil
             }
 
         case "panelMenu":
@@ -333,6 +356,8 @@ final class AppModel {
                     guard let self, !Task.isCancelled else { return }
                     switch event {
                     case .partial(let source):
+                        // Half an HTML document isn't worth showing; a prototype appears whole.
+                        guard !key.kind.isMockup else { continue }
                         // A first drawing streams in line by line. A redraw only swaps in once the
                         // new source has caught up, so an existing diagram never shrinks and regrows.
                         let lines = source.split(separator: "\n").count
@@ -483,10 +508,20 @@ final class AppModel {
 
     private func showKindMenu(at point: NSPoint, checked: DiagramKind?, choose: @escaping (DiagramKind) -> Void) {
         let menu = NSMenu()
-        for kind in DiagramKind.allCases {
+        for kind in DiagramKind.diagrams {
             menu.addItem(ActionMenuItem(kind.name, symbol: kind.symbol, checked: kind == checked) { choose(kind) })
             if kind == .auto { menu.addItem(.separator()) }
         }
+        menu.addItem(.separator())
+        let mockup = NSMenuItem(title: "Mockup", action: nil, keyEquivalent: "")
+        mockup.image = NSImage(systemSymbolName: "iphone", accessibilityDescription: nil)
+        mockup.state = checked?.isMockup == true ? .on : .off
+        let levels = NSMenu()
+        for kind in DiagramKind.mockups {
+            levels.addItem(ActionMenuItem(kind.name, symbol: kind.symbol, checked: kind == checked) { choose(kind) })
+        }
+        mockup.submenu = levels
+        menu.addItem(mockup)
         menu.popUp(positioning: nil, at: point, in: canvas.webView)
     }
 
@@ -507,25 +542,50 @@ final class AppModel {
         menu.addItem(redraw)
         menu.addItem(.separator())
 
-        let exports = [
-            ActionMenuItem("Copy as Image", symbol: "photo.on.rectangle") { [weak self] in
-                self?.export(panelID, named: name, as: .clipboardImage)
-            },
-            ActionMenuItem("Copy Mermaid Source", symbol: "doc.on.doc") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(rendition?.source ?? "", forType: .string)
-            },
-            ActionMenuItem("Export PNG\u{2026}", symbol: "square.and.arrow.up") { [weak self] in
-                self?.export(panelID, named: name, as: .png)
-            },
-            ActionMenuItem("Export SVG\u{2026}", symbol: "square.and.arrow.up") { [weak self] in
-                self?.export(panelID, named: name, as: .svg)
-            },
-        ]
+        let source = rendition?.source ?? ""
+        let fileName = name.isEmpty ? (kind.isMockup ? "Prototype" : "Diagram") : name
+        let exports: [NSMenuItem]
+        if kind.isMockup {
+            exports = [
+                ActionMenuItem("Restart Prototype", symbol: "arrow.counterclockwise") { [weak self] in
+                    self?.canvas.send("restartMockup", ["panel": panelID.uuidString])
+                },
+                ActionMenuItem("Open in Browser", symbol: "safari") {
+                    DiagramExporter.openInBrowser(source, named: fileName)
+                },
+                ActionMenuItem("Copy HTML", symbol: "doc.on.doc") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(source, forType: .string)
+                },
+                ActionMenuItem("Export HTML\u{2026}", symbol: "square.and.arrow.up") {
+                    Task { await DiagramExporter.exportHTML(source, suggestedName: fileName) }
+                },
+            ]
+        } else {
+            exports = [
+                ActionMenuItem("Copy as Image", symbol: "photo.on.rectangle") { [weak self] in
+                    self?.export(panelID, named: name, as: .clipboardImage)
+                },
+                ActionMenuItem("Copy Mermaid Source", symbol: "doc.on.doc") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(source, forType: .string)
+                },
+                ActionMenuItem("Export PNG\u{2026}", symbol: "square.and.arrow.up") { [weak self] in
+                    self?.export(panelID, named: name, as: .png)
+                },
+                ActionMenuItem("Export SVG\u{2026}", symbol: "square.and.arrow.up") { [weak self] in
+                    self?.export(panelID, named: name, as: .svg)
+                },
+            ]
+        }
         exports.forEach { $0.isEnabled = hasDiagram; menu.addItem($0) }
         menu.addItem(.separator())
 
-        let remove = ActionMenuItem("Remove Diagram", symbol: "minus.circle") { [weak self] in
+        menu.addItem(ActionMenuItem("Duplicate", symbol: "plus.square.on.square") { [weak self] in
+            // A second view of the same thing, ready to be switched to another type.
+            self?.addPanel(kind, to: blockID, in: projectID)
+        })
+        let remove = ActionMenuItem(kind.isMockup ? "Remove Mockup" : "Remove Diagram", symbol: "minus.circle") { [weak self] in
             self?.removePanel(panelID, of: blockID, in: projectID)
         }
         remove.isEnabled = block.panels.count > 1
@@ -536,10 +596,40 @@ final class AppModel {
     private func showBlockMenu(for blockID: UUID, at point: NSPoint) {
         guard let projectID = selectedProjectID else { return }
         let menu = NSMenu()
+        let panels = block(blockID, in: projectID)?.panels ?? []
+        if panels.contains(where: { $0.collapsed != true }) {
+            menu.addItem(ActionMenuItem("Stack Diagrams", symbol: "square.stack") { [weak self] in
+                self?.canvas.send("collapseAll", ["id": blockID.uuidString, "collapsed": true])
+            })
+        }
+        if panels.contains(where: { $0.collapsed == true }) {
+            menu.addItem(ActionMenuItem("Open All Diagrams", symbol: "rectangle.split.3x1") { [weak self] in
+                self?.canvas.send("collapseAll", ["id": blockID.uuidString, "collapsed": false])
+            })
+        }
+        menu.addItem(ActionMenuItem("Duplicate", symbol: "plus.square.on.square") { [weak self] in
+            self?.duplicateBlock(blockID, in: projectID)
+        })
+        menu.addItem(.separator())
         menu.addItem(ActionMenuItem("Delete Input", symbol: "trash") { [weak self] in
             self?.deleteBlock(blockID, in: projectID)
         })
         menu.popUp(positioning: nil, at: point, in: canvas.webView)
+    }
+
+    /// Copies an input with its text and every diagram already drawn from it, so the copy
+    /// costs no Claude calls until its text changes.
+    func duplicateBlock(_ blockID: UUID, in projectID: UUID) {
+        Task {
+            let spot = await canvas.call("return window.Delineate.spotBelow(id)", arguments: ["id": blockID.uuidString]) as? [String: Any]
+            guard var copy = block(blockID, in: projectID) else { return }
+            copy.id = UUID()
+            copy.panels = copy.panels.map { Panel(kind: $0.kind, collapsed: $0.collapsed) }
+            copy.x = spot?["x"] as? Double ?? copy.x + 40
+            copy.y = spot?["y"] as? Double ?? copy.y + 40
+            store.update(projectID) { $0.blocks.append(copy) }
+            sendIfVisible(projectID, "addBlock", ["block": payload(for: copy), "focus": true])
+        }
     }
 
     private func deleteBlock(_ blockID: UUID, in projectID: UUID) {

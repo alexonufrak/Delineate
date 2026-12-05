@@ -10,6 +10,7 @@ struct ContentView: View {
         } detail: {
             if model.selectedProject != nil {
                 CanvasPane()
+                    .transition(.opacity)
             } else {
                 ContentUnavailableView {
                     Label("No Project", systemImage: "rectangle.dashed")
@@ -18,8 +19,10 @@ struct ContentView: View {
                 } actions: {
                     Button("New Project") { model.newProject() }
                 }
+                .transition(.opacity.combined(with: .scale(scale: 0.97)))
             }
         }
+        .animation(.smooth(duration: 0.3), value: model.selectedProject == nil)
         .frame(minWidth: 860, minHeight: 540)
     }
 }
@@ -30,6 +33,7 @@ private struct Sidebar: View {
     @Environment(AppModel.self) private var model
     @State private var renaming: UUID?
     @State private var deleting: Project?
+    @State private var created = 0
 
     var body: some View {
         @Bindable var model = model
@@ -37,7 +41,7 @@ private struct Sidebar: View {
         List(selection: $model.selectedProjectID) {
             Section("Projects") {
                 ForEach(model.store.projects) { project in
-                    ProjectRow(project: project, isRenaming: renaming == project.id) { name in
+                    ProjectRow(project: project, isDrawing: model.isDrawing(project), isRenaming: renaming == project.id) { name in
                         if let name { model.rename(project.id, to: name) }
                         renaming = nil
                     }
@@ -50,11 +54,15 @@ private struct Sidebar: View {
                 }
             }
         }
+        // Projects slide into and out of the list instead of jumping.
+        .animation(.snappy(duration: 0.3), value: model.store.projects.map(\.id))
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Button {
+                created += 1
                 model.newProject()
             } label: {
                 Label("New Project", systemImage: "plus")
+                    .symbolEffect(.bounce, value: created)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(.rect)
             }
@@ -77,6 +85,8 @@ private struct Sidebar: View {
 
 private struct ProjectRow: View {
     let project: Project
+    /// Claude is drawing something in this project, whether or not it is the one on screen.
+    let isDrawing: Bool
     let isRenaming: Bool
     let finish: (String?) -> Void
 
@@ -101,7 +111,14 @@ private struct ProjectRow: View {
             Label {
                 Text(project.name).lineLimit(1)
             } icon: {
-                Image(systemName: "square.on.square.dashed")
+                ZStack {
+                    if isDrawing {
+                        Spinner().transition(.scale(scale: 0.6).combined(with: .opacity))
+                    } else {
+                        Image(systemName: "square.on.square.dashed").transition(.scale(scale: 0.6).combined(with: .opacity))
+                    }
+                }
+                .animation(.smooth(duration: 0.25), value: isDrawing)
             }
             .badge(project.blocks.count > 1 ? Text("\(project.blocks.count)") : nil)
         }
@@ -112,12 +129,31 @@ private struct ProjectRow: View {
 
 private struct CanvasPane: View {
     @Environment(AppModel.self) private var model
+    /// False for a moment after switching projects, while the canvas swaps its contents.
+    @State private var settled = true
+    @State private var added = 0
 
     var body: some View {
         CanvasWebView(bridge: model.canvas)
-            // The canvas runs under the toolbar so the glass has something to refract, but not
-            // under the sidebar, where inputs would be hidden.
-            .ignoresSafeArea(.container, edges: .top)
+            // The canvas fills the whole window, under the toolbar and under the sidebar, so the
+            // glass of both has real content moving beneath it. The page is told how wide the
+            // sidebar is and keeps its own contents clear of it.
+            .ignoresSafeArea()
+            .background {
+                Color.clear.onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.safeAreaInsets.leading
+                } action: { model.sidebarInset = Double($0) }
+            }
+            // One web view shows every project, so a switch would otherwise flash the old canvas
+            // out and the new one in. It fades through instead.
+            .opacity(settled ? 1 : 0)
+            .onChange(of: model.selectedProjectID) {
+                settled = false
+                Task {
+                    try? await Task.sleep(for: .milliseconds(140))
+                    withAnimation(.easeOut(duration: 0.3)) { settled = true }
+                }
+            }
             .overlay(alignment: .top) {
                 if let notice = model.notice {
                     NoticeBanner(text: notice) { model.notice = nil }
@@ -133,7 +169,13 @@ private struct CanvasPane: View {
             .navigationTitle(model.selectedProject?.name ?? "")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    Button("New Input", systemImage: "plus") { model.newInput() }
+                    Button {
+                        added += 1
+                        model.newInput()
+                    } label: {
+                        Label("New Input", systemImage: "plus")
+                            .symbolEffect(.bounce, value: added)
+                    }
                         .help("Add an input to this canvas (\u{21E7}\u{2318}N)")
                 }
             }
@@ -145,33 +187,69 @@ private struct ZoomControl: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            control("minus", help: "Zoom out") { model.zoom("out") }
+            ZoomButton(symbol: "minus", help: "Zoom out") { model.zoom("out") }
             Button { model.zoom("actual") } label: {
                 Text(model.zoom, format: .percent.precision(.fractionLength(0)))
                     .font(.callout.weight(.medium))
                     .monospacedDigit()
+                    // The figure rolls to its new value, up or down with the zoom.
+                    .contentTransition(.numericText(value: model.zoom))
+                    .animation(.snappy(duration: 0.25), value: model.zoom)
                     .frame(width: 50, height: 30)
                     .contentShape(.rect)
             }
             .help("Actual size")
-            control("plus", help: "Zoom in") { model.zoom("in") }
+            ZoomButton(symbol: "plus", help: "Zoom in") { model.zoom("in") }
             Divider().frame(height: 16).padding(.horizontal, 3)
-            control("arrow.up.left.and.arrow.down.right", help: "Zoom to fit") { model.zoom("fit") }
+            ZoomButton(symbol: "arrow.up.left.and.arrow.down.right", help: "Zoom to fit") { model.zoom("fit") }
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
         .glassEffect(.regular.interactive(), in: .capsule)
     }
+}
 
-    private func control(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+private struct ZoomButton: View {
+    let symbol: String
+    let help: String
+    let action: () -> Void
+    @State private var presses = 0
+
+    var body: some View {
+        Button {
+            presses += 1
+            action()
+        } label: {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .semibold))
+                .symbolEffect(.bounce, value: presses)
                 .frame(width: 30, height: 30)
                 .contentShape(.rect)
         }
         .help(help)
+    }
+}
+
+/// The one spinner Delineate uses for "Claude is drawing". The canvas draws the same ring in
+/// CSS (`.spinner`), so work looks the same in the sidebar and on a diagram.
+struct Spinner: View {
+    var size: CGFloat = 12
+    @State private var turning = false
+
+    var body: some View {
+        Circle()
+            .stroke(Color.indigo.opacity(0.28), lineWidth: 1.6)
+            .overlay {
+                Circle()
+                    .trim(from: 0, to: 0.25)
+                    .stroke(Color.indigo, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                    .rotationEffect(.degrees(turning ? 360 : 0))
+                    .animation(.linear(duration: 0.8).repeatForever(autoreverses: false), value: turning)
+            }
+            .frame(width: size, height: size)
+            .onAppear { turning = true }
+            .accessibilityLabel("Drawing")
     }
 }
 

@@ -3,10 +3,12 @@ import SwiftUI
 import WebKit
 
 /// Owns the web view that draws the canvas and passes messages to and from its page.
-final class CanvasBridge: NSObject, WKScriptMessageHandler {
+final class CanvasBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     let webView: WKWebView
     var onMessage: (([String: Any]) -> Void)?
 
+    /// Navigations a mockup attempted and was refused.
+    private(set) var refusedNavigations = 0
     private var isReady = false
     private var waiting: [[String: Any]] = []
 
@@ -22,6 +24,7 @@ final class CanvasBridge: NSObject, WKScriptMessageHandler {
         webView.setValue(false, forKey: "drawsBackground") // no white flash before the page paints
         webView.allowsMagnification = false
         webView.allowsBackForwardNavigationGestures = false
+        webView.navigationDelegate = self
 
         if let folder = Bundle.main.resourceURL?.appendingPathComponent("canvas", isDirectory: true) {
             webView.loadFileURL(folder.appendingPathComponent("index.html"), allowingReadAccessTo: folder)
@@ -54,6 +57,9 @@ final class CanvasBridge: NSObject, WKScriptMessageHandler {
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        // Mockups are pages Claude wrote, running in frames inside the canvas. Only the canvas
+        // itself may talk to the app.
+        guard message.frameInfo.isMainFrame else { return }
         guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
         if type == "ready" {
             isReady = true
@@ -63,6 +69,18 @@ final class CanvasBridge: NSObject, WKScriptMessageHandler {
             return
         }
         onMessage?(body)
+    }
+}
+
+extension CanvasBridge {
+    /// The canvas is a bundled file and a mockup is an inline document. Nothing in the web view
+    /// may navigate anywhere else, so a prototype can't load a remote page or replace the canvas.
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard let target = action.targetFrame, let url = action.request.url else { return .cancel }
+        if target.isMainFrame { return url.isFileURL && action.navigationType == .other ? .allow : .cancel }
+        if url.scheme == "about" { return .allow }
+        refusedNavigations += 1
+        return .cancel
     }
 }
 

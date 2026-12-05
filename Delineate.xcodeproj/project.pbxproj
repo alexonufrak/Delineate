@@ -15,6 +15,7 @@
 		527AA2022722DE5349C948EE /* DebugHooks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83A4E3A59A189B4FA23D1A4A /* DebugHooks.swift */; };
 		847B93B36CB35E5C92B920FD /* DelineateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE27A31DDA5BAA3EF7027659 /* DelineateTests.swift */; };
 		91EACF5467BF5175989C7670 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E375B2152AB311662B70F4C /* ContentView.swift */; };
+		9FD9B074E29AEAEBF5AE326E /* MockupPrompt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FF78D0C0F6C8715EB282EB5 /* MockupPrompt.swift */; };
 		A334CE4954316E4F555F7FEA /* CanvasBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 807B68579DFD8F9C81CC260F /* CanvasBridge.swift */; };
 		B55EC363E309C041C1C3A43D /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20C1C0869B3DDD0056C9DF05 /* AppSettings.swift */; };
 		BA6521ACA3D5DE5982D941C2 /* DelineateApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D478D68AC544D4748E8F655 /* DelineateApp.swift */; };
@@ -41,6 +42,7 @@
 		4B1BAA281B1E0BCD9A94DF2E /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		4BB17BBCB12FA350A521E978 /* ClaudeRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeRunner.swift; sourceTree = "<group>"; };
 		4E765A66C41152B479AA61A3 /* DiagramPrompt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagramPrompt.swift; sourceTree = "<group>"; };
+		4FF78D0C0F6C8715EB282EB5 /* MockupPrompt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockupPrompt.swift; sourceTree = "<group>"; };
 		5D478D68AC544D4748E8F655 /* DelineateApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DelineateApp.swift; sourceTree = "<group>"; };
 		6711350DA3EA28328468F9B2 /* DiagramExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagramExporter.swift; sourceTree = "<group>"; };
 		762E2F5F0537D09106242BA4 /* canvas */ = {isa = PBXFileReference; lastKnownFileType = folder; name = canvas; path = Delineate/Resources/canvas; sourceTree = SOURCE_ROOT; };
@@ -95,6 +97,7 @@
 				6711350DA3EA28328468F9B2 /* DiagramExporter.swift */,
 				4E765A66C41152B479AA61A3 /* DiagramPrompt.swift */,
 				4B1BAA281B1E0BCD9A94DF2E /* Info.plist */,
+				4FF78D0C0F6C8715EB282EB5 /* MockupPrompt.swift */,
 				EDCA3BFF59E5A75687B5AAD3 /* Models.swift */,
 				8B231FD86A89ACD30FC63ADD /* ProjectStore.swift */,
 				C61AFD64411B8AEAAD4DC3FD /* SettingsView.swift */,
@@ -222,6 +225,7 @@
 				BA6521ACA3D5DE5982D941C2 /* DelineateApp.swift in Sources */,
 				12A570FFEA4D0824B3037F4C /* DiagramExporter.swift in Sources */,
 				DC9930AD4F024678D1DC5BE9 /* DiagramPrompt.swift in Sources */,
+				9FD9B074E29AEAEBF5AE326E /* MockupPrompt.swift in Sources */,
 				50224992372FAE0D64FEE978 /* Models.swift in Sources */,
 				4107B1990C1199FF04065A02 /* ProjectStore.swift in Sources */,
 				C2ADAA66A0E24541D6473E54 /* SettingsView.swift in Sources */,

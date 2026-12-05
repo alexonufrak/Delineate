@@ -7,6 +7,7 @@ import WebKit
 ///   DELINEATE_SNAPSHOT         write a PNG of the canvas, plus a .json status file, to this path
 ///   DELINEATE_SNAPSHOT_AFTER   seconds to wait before the snapshot (default 4)
 ///   DELINEATE_FIT              zoom to fit before the snapshot
+///   DELINEATE_PAN              at actual size, pan sideways by this many points before the snapshot
 ///   DELINEATE_APPEARANCE       "dark" or "light"
 ///   DELINEATE_SCRIPT           run the scripted editing scenario and write its checks to this path
 ///   DELINEATE_QUIT             quit after the snapshot
@@ -33,11 +34,19 @@ enum DebugHooks {
         Task {
             try? await Task.sleep(for: .seconds(delay))
             if environment["DELINEATE_DEMO_HTML"] != nil || environment["DELINEATE_FIT"] != nil { model.zoom("fit") }
+            if let pan = Double(environment["DELINEATE_PAN"] ?? "") {
+                model.zoom("actual")
+                try? await Task.sleep(for: .milliseconds(500))
+                _ = await model.canvas.call("window.Delineate.debugPan(dx, 0)", arguments: ["dx": pan])
+            }
             try? await Task.sleep(for: .milliseconds(600))
             await snapshot(model.canvas.webView, to: path)
             let report: [String: Any] = [
                 "canvas": await model.canvas.call("return window.Delineate.debugState()") ?? [:],
                 "notice": model.notice ?? "",
+                "webview": NSStringFromRect(model.canvas.webView.convert(model.canvas.webView.bounds, to: nil)),
+                "window": NSStringFromRect(model.canvas.webView.window?.frame ?? .zero),
+                "sidebarInset": model.sidebarInset,
                 "blocks": (model.selectedProject?.blocks ?? []).map { block in
                     ["text": block.text, "settled": model.isSettled(block.id),
                      "panels": block.panels.map { panel in
@@ -126,7 +135,10 @@ enum DebugHooks {
         let placed = await shown(first)
         let left = placed["left"] as? Double ?? -1
         let top = placed["top"] as? Double ?? -1
-        check("new input on an empty canvas is on screen", left >= 16 && top >= 52, "left \(left), top \(top)")
+        let canvasState = await model.canvas.call("return window.Delineate.debugState()") as? [String: Any] ?? [:]
+        let inset = canvasState["inset"] as? Double ?? 0
+        check("new input on an empty canvas is on screen, clear of the sidebar",
+              left >= inset + 16 && top >= 52 && inset > 100, "left \(left), top \(top), sidebar \(inset)")
 
         // 2. The outline editor: Tab indents any line without turning it into a bullet.
         type(first, "<p data-level=\"0\">refund request</p><p data-level=\"0\">customer asks for a refund</p><p data-level=\"0\" data-kind=\"bullet\">check the order date</p>")
@@ -226,6 +238,132 @@ enum DebugHooks {
         check("reopening shows every diagram, none stuck drawing",
               reopened.count == 3 && reopened.allSatisfy { $0["drawn"] as? Bool == true && $0["status"] as? String == "idle" },
               "\(reopened.map { "\($0["status"] ?? "?")/\($0["drawn"] ?? "?")" })")
+
+        // 10. A mockup: an interactive prototype built from the same text, cached like any type.
+        before = model.requestCount
+        model.addPanel(.wireframe, to: first, in: projectID)
+        let built = await settle(first, timeout: 240)
+        let mock = await panels(first).last ?? [:]
+        let page = source(first, .wireframe)
+        check("a mockup is built and runs in its frame",
+              built && model.requestCount == before + 1 && page.lowercased().hasPrefix("<!doctype html")
+                && mock["drawn"] as? Bool == true && (mock["frame"] as? String ?? "").contains("mock")
+                && mock["label"] as? String == "Mockup · Wireframe",
+              "requests +\(model.requestCount - before), \(page.count) characters, frame \(mock["frame"] ?? "?")")
+        if let mockPanel = block(first)?.panels.last?.id {
+            before = model.requestCount
+            model.setKind(.flowchart, for: mockPanel, of: first, in: projectID)
+            _ = await settle(first)
+            let asDiagram = model.requestCount
+            model.setKind(.wireframe, for: mockPanel, of: first, in: projectID)
+            await pause(1.5)
+            let back = await panels(first).last ?? [:]
+            check("switching back to a built mockup does not rebuild it",
+                  model.requestCount == asDiagram && model.isSettled(first) && (back["frame"] as? String ?? "").contains("mock"),
+                  "requests +\(model.requestCount - asDiagram) after the switch back")
+
+            // 11. A hostile page in the mockup frame can't reach the app, the network or storage.
+            let blockCount = model.selectedProject?.blocks.count ?? -1
+            let refusedBefore = model.canvas.refusedNavigations
+            let hostile = """
+            <!doctype html><html data-frame="phone"><head></head><body><p>probe</p><script>
+            (async function () {
+              var r = {};
+              try { webkit.messageHandlers.bridge.postMessage({ type: 'create', x: 0, y: 0 }); r.bridge = 'posted'; } catch (e) { r.bridge = 'unreachable'; }
+              try { localStorage.setItem('a', '1'); r.storage = 'open'; } catch (e) { r.storage = 'blocked'; }
+              try { r.parent = parent.document ? 'open' : 'blocked'; } catch (e) { r.parent = 'blocked'; }
+              try { await fetch('https://example.com/'); r.network = 'open'; } catch (e) { r.network = 'blocked'; }
+              setTimeout(function () { location.href = 'https://example.com/'; }, 200);
+              throw new Error('PROBE ' + JSON.stringify(r));
+            })();
+            </script></body></html>
+            """
+            model.canvas.send("setDiagram", ["panel": mockPanel.uuidString, "source": hostile, "title": "Probe"])
+            await pause(2.5)
+            let probe = model.statuses[DrawKey(block: first, kind: .wireframe)]?.message ?? "no report"
+            let stillCanvas = model.canvas.webView.url?.isFileURL == true
+            let alive = await panels(first).count == 3
+            check("a mockup page can't reach the app, the network or storage",
+                  model.selectedProject?.blocks.count == blockCount && stillCanvas && alive
+                    && model.canvas.refusedNavigations == refusedBefore + 1
+                    && probe.contains("\"storage\":\"blocked\"") && probe.contains("\"parent\":\"blocked\"")
+                    && probe.contains("\"network\":\"blocked\""),
+                  "\(probe); navigations refused \(model.canvas.refusedNavigations - refusedBefore); blocks \(model.selectedProject?.blocks.count ?? -1) of \(blockCount)")
+            model.canvas.send("setDiagram", ["panel": mockPanel.uuidString, "source": page, "title": "Restored"])
+            await pause(1)
+        }
+
+        // 12. Tucking a diagram into the stack, and the input following a wide row of diagrams.
+        if let tucked = block(first)?.panels.first?.id {
+            model.zoom("actual")
+            await pause(0.6)
+            let wide = await shown(first)
+            let cardHome = (wide["card"] as? [String: Any])?["left"] as? Double ?? 0
+            let blockRight = wide["right"] as? Double ?? 0
+            // Pan until the input's place is off screen but its last diagram is still in view.
+            _ = await model.canvas.call("window.Delineate.debugPan(dx, 0)", arguments: ["dx": -(cardHome + 500)])
+            await pause(0.4)
+            let followed = (await shown(first)["card"] as? [String: Any]) ?? [:]
+            let followedLeft = followed["left"] as? Double ?? -999
+            check("the input follows along while its diagrams are on screen",
+                  abs(followedLeft - inset - 16) < 2 && followed["floating"] as? Bool == true && blockRight - cardHome > 1200,
+                  "card at \(followedLeft), block is \(Int(blockRight - cardHome)) wide")
+            // Zoomed in to 200%, the following input must not grow past its size at 100%.
+            model.zoom("in"); model.zoom("in"); model.zoom("in"); model.zoom("in")
+            await pause(0.8)
+            let zoomed = (await shown(first)["card"] as? [String: Any]) ?? [:]
+            let zoomedWidth = zoomed["width"] as? Double ?? 0
+            check("a following input never grows past its normal size when zoomed in",
+                  model.zoom > 2 && zoomed["floating"] as? Bool == true && abs(zoomedWidth - 340) < 2,
+                  "zoom \(Int(model.zoom * 100))%, card \(Int(zoomedWidth)) wide")
+            model.zoom("actual")
+            await pause(0.6)
+            _ = await model.canvas.call("window.Delineate.debugPan(dx, 0)", arguments: ["dx": -(blockRight - cardHome) - 3000])
+            await pause(0.4)
+            let left = ((await shown(first)["card"] as? [String: Any])?["left"] as? Double) ?? 0
+            check("the input stays with its own block once the block is out of view", left < -200, "card at \(left)")
+            model.zoom("fit")
+            await pause(0.6)
+
+            model.canvas.send("collapseAll", ["id": first.uuidString, "collapsed": true])
+            await pause(0.8)
+            let stacked = await panels(first)
+            check("diagrams tuck into a stack of thumbnails and the choice is saved",
+                  stacked.allSatisfy { $0["inStack"] as? Bool == true && $0["drawn"] as? Bool == true }
+                    && block(first)?.panels.allSatisfy { $0.collapsed == true } == true,
+                  "\(stacked.count) in the stack")
+            model.canvas.send("collapseAll", ["id": first.uuidString, "collapsed": false])
+            await pause(0.8)
+            // The real button, clicked the way a pointer clicks it.
+            _ = await model.canvas.call("document.querySelector('.panel[data-id=\"' + id + '\"] .tuck').click()", arguments: ["id": tucked.uuidString])
+            await pause(0.8)
+            let mixed = await panels(first)
+            let dots = await shown(first)["rail"] as? Int ?? 0
+            check("one diagram can be tucked while the others stay open",
+                  mixed.filter { $0["inStack"] as? Bool == true }.count == 1 && block(first)?.panels.first?.collapsed == true
+                    && dots == mixed.count,
+                  "rail dots \(dots) for \(mixed.count) diagrams")
+        }
+
+        // 14. Duplicating an input copies its text and diagrams without asking Claude again.
+        before = model.requestCount
+        let blocksBefore = model.selectedProject?.blocks.count ?? 0
+        model.duplicateBlock(first, in: projectID)
+        await pause(1.5)
+        let copy = model.selectedProject?.blocks.last
+        let copyShown = copy.map { $0.id } != nil ? await panels(copy!.id) : []
+        check("duplicating an input copies its diagrams with no new requests",
+              model.selectedProject?.blocks.count == blocksBefore + 1 && copy?.id != first
+                && copy?.text == block(first)?.text && copy?.renditions.count == block(first)?.renditions.count
+                && copyShown.count == block(first)?.panels.count && copyShown.allSatisfy { $0["drawn"] as? Bool == true }
+                && model.requestCount == before && (copy?.y ?? 0) > (block(first)?.y ?? 0),
+              "requests +\(model.requestCount - before), \(copyShown.count) diagrams in the copy")
+
+        // 13. Nothing was ever drawn loose on the page, where it would flash in the canvas corner.
+        let pageState = await model.canvas.call("return window.Delineate.debugState()") as? [String: Any] ?? [:]
+        check("diagrams are never laid out in view while they are drawn",
+              pageState["everStray"] as? Int == 0 && pageState["looseSVG"] as? String == "hidden fixed -100000",
+              "painted strays: \(pageState["everStray"] ?? "?"); a loose SVG is \(pageState["looseSVG"] ?? "?")")
 
         // 9. Export.
         if let drawing = await model.canvas.call("return window.Delineate.exportSVG(id)", arguments: ["id": panel.uuidString]) as? [String: Any] {

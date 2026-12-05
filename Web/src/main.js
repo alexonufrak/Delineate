@@ -12,6 +12,9 @@ const world = document.getElementById('world');
 const hint = document.getElementById('hint');
 
 const TOP_INSET = 64; // the window toolbar floats over the top of the canvas
+// The canvas runs underneath the glass sidebar, so things slide beneath it as you pan. This is
+// how much of the left edge the sidebar covers; everything is framed in what is left.
+let LEFT_INSET = 0;
 const MIN_ZOOM = 0.15;
 const MAX_ZOOM = 3;
 
@@ -163,8 +166,11 @@ function prepared(source, { elk = true } = {}) {
 const KIND_NAMES = {
   auto: 'Auto', flowchart: 'Flowchart', sequence: 'Sequence', state: 'State', er: 'Entity relationship',
   class: 'Class', mindmap: 'Mind map', timeline: 'Timeline', gantt: 'Gantt', journey: 'Journey',
-  quadrant: 'Quadrant',
+  quadrant: 'Quadrant', wireframe: 'Mockup · Wireframe', lofi: 'Mockup · Lo-fi', hifi: 'Mockup · Hi-fi',
 };
+
+const MOCKUP_KINDS = new Set(['wireframe', 'lofi', 'hifi']);
+const isMockup = (panel) => MOCKUP_KINDS.has(panel.data.kind);
 
 const KEYWORD_NAMES = [
   [/^(flowchart|graph)\b/, 'Flowchart'], [/^sequenceDiagram\b/, 'Sequence'], [/^stateDiagram/, 'State'],
@@ -182,10 +188,32 @@ function drawnName(source) {
 
 // ---------------------------------------------------------------- rendering
 
+// Shows a panel's source, whichever kind it is: Mermaid becomes SVG, a mockup runs in a frame.
+function draw(panel, source, options) {
+  if (isMockup(panel)) {
+    if (!options?.preview) showMockup(panel, source);
+    return;
+  }
+  render(panel, source, options);
+}
+
 let renderQueue = Promise.resolve();
 let renderCount = 0;
 
+// Mermaid lays a diagram out in the live document before handing back the SVG. Left to itself
+// it does that at the top of the page, where the half-built diagram shows for a moment in the
+// corner of the canvas. This gives it a place to work that is measurable but never painted.
+const workshop = document.createElement('div');
+workshop.setAttribute('aria-hidden', 'true');
+workshop.style.cssText = 'position:fixed;left:-100000px;top:0;visibility:hidden;pointer-events:none;contain:layout style';
+document.body.appendChild(workshop);
+
+function renderOffscreen(text) {
+  return mermaid.render(`mm${++renderCount}`, text, workshop);
+}
+
 function sweepStrays() {
+  workshop.replaceChildren();
   document.querySelectorAll('body > [id^="dmm"], body > [id^="mm"]').forEach((node) => node.remove());
 }
 
@@ -206,16 +234,17 @@ function render(panel, source, { preview = false } = {}) {
       }
       let svg;
       try {
-        ({ svg } = await mermaid.render(`mm${++renderCount}`, text));
+        ({ svg } = await renderOffscreen(text));
       } catch (error) {
         // ELK rejects a few graph shapes. The standard layout draws anything that parses.
         if (!flowchart) throw error;
         sweepStrays();
-        ({ svg } = await mermaid.render(`mm${++renderCount}`, prepared(source, { elk: false })));
+        ({ svg } = await renderOffscreen(prepared(source, { elk: false })));
       }
       if (flowchart && entryMisplaced(svg, plain)) {
-        ({ svg } = await mermaid.render(`mm${++renderCount}`, prepared(source, { elk: false })));
+        ({ svg } = await renderOffscreen(prepared(source, { elk: false })));
       }
+      workshop.replaceChildren();
       if (token !== panel.renderToken) return;
       showSVG(panel, svg);
       if (!preview) report(true);
@@ -281,6 +310,7 @@ function showSVG(panel, svg) {
   if (panel.diagram.classList.contains('blank')) holder.classList.add('fresh');
   panel.diagram.classList.remove('blank');
   panel.stage.replaceChildren(holder);
+  fitThumb(panel);
   if (autoFraming) fit({ animate: false });
 }
 
@@ -289,14 +319,120 @@ function showBlank(panel) {
   panel.diagram.classList.add('blank');
   const note = document.createElement('div');
   note.className = 'blank-note';
-  note.textContent = 'Your diagram draws itself here as you write.';
+  note.textContent = isMockup(panel)
+    ? 'Your prototype builds itself here as you write.'
+    : 'Your diagram draws itself here as you write.';
   panel.stage.replaceChildren(note);
 }
+
+// ---------------------------------------------------------------- mockups
+
+// A mockup is a whole HTML document Claude wrote. It runs in a frame with no access to the
+// canvas, the app, the network or storage: scripts only, an opaque origin, and a content policy
+// that allows nothing from outside the document itself.
+const FRAMES = { phone: [390, 780], tablet: [820, 1080], desktop: [1200, 760] };
+const MOCKUP_POLICY = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:";
+const MOCKUP_LOAD_LIMIT = 6000;
+
+function cleanHTML(source) {
+  return String(source || '').trim().replace(/^```(?:html)?\s*\n?/i, '').replace(/\n?```\s*$/, '');
+}
+
+function frameOf(html) {
+  const name = (html.match(/<html[^>]*\bdata-frame\s*=\s*["']?(phone|tablet|desktop)/i) || [])[1];
+  return FRAMES[name?.toLowerCase()] ? name.toLowerCase() : 'desktop';
+}
+
+// Reports back from inside the frame: that the page loaded, or the first error it threw while
+// loading. This is the mockup's equivalent of Mermaid's parser.
+function mockupShim(token) {
+  return `<script>(function(){var t=${JSON.stringify(token)},done=false;`
+    + 'function say(m){if(done)return;done=true;m.delineate=t;parent.postMessage(m,"*")}'
+    + 'addEventListener("error",function(e){say({error:String(e.message||"Script error")})});'
+    + 'addEventListener("unhandledrejection",function(e){say({error:String(e.reason&&e.reason.message||e.reason||"Unhandled rejection")})});'
+    + 'addEventListener("load",function(){setTimeout(function(){'
+    + 'var b=document.body;if(!b||(!b.children.length&&!b.textContent.trim()))say({error:"The page rendered nothing."});else say({loaded:true})'
+    + '},80)});})();</' + 'script>';
+}
+
+function mockupDocument(html, token) {
+  const inject = `<meta http-equiv="Content-Security-Policy" content="${MOCKUP_POLICY}">${mockupShim(token)}`;
+  // Inside the head, so the doctype stays first and the page keeps standards mode.
+  if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (tag) => tag + inject);
+  if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (tag) => `${tag}<head>${inject}</head>`);
+  return `<!doctype html><html><head>${inject}</head><body>${html}</body></html>`;
+}
+
+const mockupReports = new Map(); // token -> finish(ok, error)
+
+window.addEventListener('message', (event) => {
+  const token = event.data?.delineate;
+  const finish = mockupReports.get(token);
+  if (!finish) return;
+  finish(event.source, !event.data.error, event.data.error);
+});
+
+function showMockup(panel, source) {
+  const renderToken = ++panel.renderToken;
+  const html = cleanHTML(source);
+  if (!html) return;
+  const name = frameOf(html);
+  const [width, height] = FRAMES[name];
+  const token = `${panel.data.id}:${renderToken}:${Math.random().toString(36).slice(2)}`;
+
+  const holder = document.createElement('div');
+  holder.className = `art mock ${name}`;
+  holder.style.width = `${width}px`;
+  holder.style.height = `${height}px`;
+  const frame = document.createElement('iframe');
+  frame.setAttribute('sandbox', 'allow-scripts');
+  frame.setAttribute('title', 'Prototype');
+  frame.srcdoc = mockupDocument(html, token);
+  const veil = document.createElement('button');
+  veil.className = 'mock-veil';
+  veil.innerHTML = '<span>Click to interact</span>';
+  veil.addEventListener('click', () => { if (!panel.block.dragged) setLive(panel); });
+  holder.append(frame, veil);
+
+  const report = (ok, error) => post({ type: 'rendered', id: panel.block.data.id, panel: panel.data.id, ok, error });
+  const timer = setTimeout(() => settle(frame.contentWindow, true), MOCKUP_LOAD_LIMIT);
+  function settle(sender, ok, error) {
+    if (sender !== frame.contentWindow) return; // not from this frame
+    clearTimeout(timer);
+    mockupReports.delete(token);
+    if (renderToken === panel.renderToken) report(ok, error);
+  }
+  mockupReports.set(token, settle);
+
+  if (panel.diagram.classList.contains('blank')) holder.classList.add('fresh');
+  panel.diagram.classList.remove('blank');
+  panel.stage.replaceChildren(holder);
+  fitThumb(panel);
+  if (autoFraming) fit({ animate: false });
+}
+
+// A live frame takes every click and scroll that lands on it, which would trap the canvas.
+// So a prototype is a picture until it is clicked, and goes back to one on a click elsewhere.
+let livePanel = null;
+
+function setLive(panel) {
+  if (livePanel === panel) return;
+  livePanel?.stage.querySelector('.mock')?.classList.remove('live');
+  livePanel = panel;
+  panel?.stage.querySelector('.mock')?.classList.add('live');
+}
+
+document.addEventListener('pointerdown', (event) => {
+  if (livePanel && !event.target.closest?.('.mock.live')) setLive(null);
+}, true);
 
 // ---------------------------------------------------------------- blocks and panels
 
 const CHEVRON = '<svg width="8" height="5" viewBox="0 0 8 5" fill="none"><path d="M1 1l3 3 3-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const ELLIPSIS = '<svg width="14" height="4" viewBox="0 0 14 4" fill="currentColor"><circle cx="2" cy="2" r="1.5"/><circle cx="7" cy="2" r="1.5"/><circle cx="12" cy="2" r="1.5"/></svg>';
+const HOME = '<svg width="13" height="12" viewBox="0 0 13 12" fill="none"><path d="M5 2.5L1.5 6 5 9.5M2 6h6.5a3 3 0 013 3v1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const TUCK = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2.5 6h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+const UNTUCK = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><rect x="2.25" y="2.25" width="7.5" height="7.5" rx="2" stroke="currentColor" stroke-width="1.5"/></svg>';
 const PLUS = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M6 1.5v9M1.5 6h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
 
 function anchorBelow(button) {
@@ -309,13 +445,18 @@ function addBlock(data) {
   el.className = 'block';
   el.dataset.id = data.id;
   el.innerHTML = `
-    <div class="card">
-      <div class="card-head">
-        <span class="title"></span>
-        <button class="more" title="More">${ELLIPSIS}</button>
+    <svg class="rail"></svg>
+    <div class="card-home">
+      <div class="card">
+        <div class="card-head">
+          <span class="title"></span>
+          <button class="send-home" title="Send the input back to its place">${HOME}</button>
+          <button class="more" title="More">${ELLIPSIS}</button>
+        </div>
+        <div class="editor-mount"></div>
       </div>
-      <div class="editor-mount"></div>
     </div>
+    <div class="stack"></div>
     <div class="panels"></div>
     <button class="add-panel" title="Add another diagram from this text">${PLUS}</button>`;
 
@@ -324,10 +465,26 @@ function addBlock(data) {
     el,
     title: el.querySelector('.title'),
     row: el.querySelector('.panels'),
+    stack: el.querySelector('.stack'),
+    rail: el.querySelector('.rail'),
+    home: el.querySelector('.card-home'),
+    card: el.querySelector('.card'),
     panels: [],
     editor: null,
+    follow: true, // the input keeps up with the view while its diagrams are on screen
+    shift: { x: 0, y: 0, scale: 1 },
+    size: null,
   };
   blocks.set(data.id, block);
+  // Diagrams change size as they are drawn; the connectors and the following input track that.
+  block.observer = new ResizeObserver(() => {
+    measure(block);
+    drawRail(block);
+    updateFollow(block);
+    block.panels.forEach((panel) => { if (panel.data.collapsed) fitThumb(panel); });
+  });
+  block.observer.observe(el);
+  block.observer.observe(block.card);
 
   block.editor = createEditor(el.querySelector('.editor-mount'), {
     html: data.html,
@@ -338,6 +495,10 @@ function addBlock(data) {
   el.addEventListener('pointerdown', () => { autoFraming = false; select(data.id); }, true);
   el.querySelector('.card-head .more').addEventListener('click', (event) => {
     post({ type: 'blockMenu', id: data.id, ...anchorBelow(event.currentTarget) });
+  });
+  el.querySelector('.send-home').addEventListener('click', () => {
+    block.follow = false;
+    updateFollow(block, { animate: true });
   });
   el.querySelector('.add-panel').addEventListener('click', (event) => {
     post({ type: 'addPanel', id: data.id, ...anchorBelow(event.currentTarget) });
@@ -355,7 +516,12 @@ function addBlock(data) {
 function removeBlock(id) {
   const block = blocks.get(id);
   if (!block) return;
-  block.panels.forEach((panel) => { panel.renderToken += 1; panels.delete(panel.data.id); });
+  block.panels.forEach((panel) => {
+    panel.renderToken += 1;
+    panels.delete(panel.data.id);
+    if (livePanel === panel) livePanel = null;
+  });
+  block.observer.disconnect();
   block.editor.destroy();
   block.el.remove();
   blocks.delete(id);
@@ -368,11 +534,12 @@ function addPanel(block, data) {
   el.className = 'panel';
   el.dataset.id = data.id;
   el.innerHTML = `
-    <div class="link"></div>
     <div class="diagram">
       <div class="diagram-head">
         <button class="kind" title="Diagram type"><span class="kind-label"></span>${CHEVRON}</button>
+        <span class="pill-title"></span>
         <span class="status"></span>
+        <button class="tuck" title="Tuck into the stack">${TUCK}</button>
         <button class="more" title="More">${ELLIPSIS}</button>
       </div>
       <div class="stage"></div>
@@ -385,12 +552,24 @@ function addPanel(block, data) {
     diagram: el.querySelector('.diagram'),
     stage: el.querySelector('.stage'),
     kindLabel: el.querySelector('.kind-label'),
+    pillTitle: el.querySelector('.pill-title'),
+    tuck: el.querySelector('.tuck'),
     status: el.querySelector('.status'),
     renderToken: 0,
   };
   panels.set(data.id, panel);
   block.panels.push(panel);
-  block.row.appendChild(el);
+  seat(panel);
+  panel.tuck.addEventListener('click', (event) => {
+    // Stop here: the same click reaching the diagram would count as a click on the new
+    // thumbnail and open it straight back up.
+    event.stopPropagation();
+    setCollapsed(panel, !panel.data.collapsed);
+  });
+  // A tucked diagram is a thumbnail; clicking it opens it again.
+  panel.diagram.addEventListener('click', (event) => {
+    if (panel.data.collapsed && !block.dragged && !event.target.closest('button')) setCollapsed(panel, false);
+  });
 
   const ids = { id: block.data.id, panel: data.id };
   el.querySelector('.kind').addEventListener('click', (event) => {
@@ -403,7 +582,7 @@ function addPanel(block, data) {
 
   paintKind(panel);
   paintStatus(panel, data.status || 'idle', data.error);
-  if (data.source) render(panel, data.source);
+  if (data.source) draw(panel, data.source);
   else showBlank(panel);
   return panel;
 }
@@ -411,16 +590,148 @@ function addPanel(block, data) {
 function removePanel(id) {
   const panel = panels.get(id);
   if (!panel) return;
+  if (livePanel === panel) livePanel = null;
   panel.renderToken += 1;
   panel.el.remove();
   panels.delete(id);
   panel.block.panels = panel.block.panels.filter((other) => other !== panel);
   paintTitle(panel.block);
+  drawRail(panel.block);
+}
+
+// Puts a panel where it belongs: in the row of open diagrams, or in the stack of tucked ones,
+// keeping the order the diagrams were added in. Only this panel moves, because moving a
+// prototype's frame restarts it.
+function seat(panel) {
+  const { block } = panel;
+  const collapsed = Boolean(panel.data.collapsed);
+  const after = block.panels.slice(block.panels.indexOf(panel) + 1)
+    .find((other) => Boolean(other.data.collapsed) === collapsed && other.el.parentNode);
+  (collapsed ? block.stack : block.row).insertBefore(panel.el, after ? after.el : null);
+  panel.el.classList.toggle('collapsed', collapsed);
+  panel.tuck.innerHTML = collapsed ? UNTUCK : TUCK;
+  panel.tuck.title = collapsed ? 'Open this diagram' : 'Tuck into the stack';
+  if (livePanel === panel) setLive(null);
+  fitThumb(panel);
+}
+
+// A tucked diagram is the diagram itself, shrunk to a thumbnail, so the stack is a pile of
+// miniatures you can recognise at a glance rather than a list of names.
+const THUMB = { width: 200, height: 112, pad: 8 };
+
+function fitThumb(panel) {
+  const art = panel.stage.querySelector('.art');
+  if (!art) return;
+  if (!panel.data.collapsed) {
+    Object.assign(art.style, { position: '', left: '', top: '', transform: '', transformOrigin: '' });
+    return;
+  }
+  art.classList.remove('fresh');
+  art.style.position = 'absolute';
+  art.style.transform = '';
+  const width = art.offsetWidth;
+  const height = art.offsetHeight;
+  if (!width || !height) return;
+  const scale = Math.min((THUMB.width - THUMB.pad * 2) / width, (THUMB.height - THUMB.pad * 2) / height, 1);
+  Object.assign(art.style, {
+    left: `${(THUMB.width - width * scale) / 2}px`,
+    top: `${(THUMB.height - height * scale) / 2}px`,
+    transformOrigin: '0 0',
+    transform: `scale(${scale})`,
+  });
+}
+
+function setCollapsed(panel, collapsed, { report = true } = {}) {
+  if (Boolean(panel.data.collapsed) === collapsed) return;
+  panel.data.collapsed = collapsed;
+  seat(panel);
+  paintTitle(panel.block);
+  drawRail(panel.block);
+  if (report) post({ type: 'collapsed', id: panel.block.data.id, panel: panel.data.id, collapsed });
+}
+
+// ---------------------------------------------------------------- connectors
+
+// Every diagram hangs off the input, never off the diagram before it: the first sits straight
+// across from the card, and the rest branch from a line that runs over the top of the row.
+const RAIL_Y = 22;
+const CARD_WIDTH = 340;
+
+function drawRail(block) {
+  const items = [];
+  if (block.stack.children.length) {
+    items.push({ x: block.stack.offsetLeft, working: block.panels.some((p) => p.data.collapsed && p.data.status === 'working') });
+  }
+  block.panels.filter((p) => !p.data.collapsed).forEach((p) => {
+    items.push({ x: p.el.offsetLeft, working: p.data.status === 'working' });
+  });
+  if (!items.length) { block.rail.replaceChildren(); return; }
+
+  const dot = (x, y, working) => `<circle cx="${x}" cy="${y}" r="3"${working ? ' class="working"' : ''}/>`;
+  let path = `M${CARD_WIDTH} ${RAIL_Y}H${items[0].x}`;
+  let dots = dot(items[0].x, RAIL_Y, items[0].working);
+  if (items.length > 1) {
+    const trunk = CARD_WIDTH + 14;
+    const top = -14;
+    const r = 8;
+    const drops = items.slice(1).map((item) => ({ ...item, x: item.x + 28 }));
+    const last = drops[drops.length - 1].x;
+    path += `M${trunk} ${RAIL_Y}V${top + r}Q${trunk} ${top} ${trunk + r} ${top}H${last - r}Q${last} ${top} ${last} ${top + r}V0`;
+    drops.slice(0, -1).forEach((drop) => { path += `M${drop.x} ${top}V0`; });
+    drops.forEach((drop) => { dots += dot(drop.x, 0, drop.working); });
+  }
+  block.rail.innerHTML = `<path d="${path}"/>${dots}`;
+}
+
+// ---------------------------------------------------------------- the following input
+
+// A row of diagrams can be far wider than the window, which would leave the text that drives
+// them off screen. So the input behaves like a sticky header for its own block: while any of
+// the block is in view, the card rides along the leading edge of the window, and it stops at
+// the block's far edge, so it never follows you to a different input. "Send back" parks it at
+// home until home comes back into view.
+function measure(block) {
+  block.size = {
+    width: block.el.offsetWidth, height: block.el.offsetHeight,
+    cardWidth: block.home.offsetWidth, cardHeight: block.card.offsetHeight,
+  };
+}
+
+function updateFollow(block, { animate = false } = {}) {
+  if (!block.size) return;
+  const { width, height, cardWidth, cardHeight } = block.size;
+  const margin = 16 / view.k;
+  const clamp = (value, max) => Math.min(Math.max(value, 0), Math.max(0, max));
+  const wantX = (LEFT_INSET - view.x) / view.k + margin - block.data.x;
+  const wantY = (TOP_INSET - view.y) / view.k + margin - block.data.y;
+
+  // Zoomed in, a following input would grow with the diagrams and bury them. Once it leaves
+  // home it eases down to the size it has at 100%, and never gets bigger on screen than that.
+  const travelled = Math.hypot(clamp(wantX, width), clamp(wantY, height)) * view.k;
+  const cap = view.k > 1 ? 1 / view.k : 1;
+  let scale = block.follow ? 1 + (cap - 1) * Math.min(1, travelled / 120) : 1;
+
+  const room = (window.innerHeight - TOP_INSET - 32) / view.k / scale; // in the card's own units
+  const tall = Math.min(cardHeight, room) * scale;
+  let x = clamp(wantX, width - 44 - cardWidth * scale);
+  let y = clamp(wantY, height - tall);
+  if (x === 0 && y === 0) block.follow = true; // home is in view again
+  if (!block.follow) { x = 0; y = 0; }
+  const away = x > 0 || y > 0;
+  if (!away) scale = 1;
+  if (x === block.shift.x && y === block.shift.y && scale === block.shift.scale && !animate) return;
+  block.shift = { x, y, scale };
+  block.card.style.transition = animate ? 'transform 0.32s cubic-bezier(0.2, 0.8, 0.2, 1)' : '';
+  block.card.style.transform = away ? `translate(${x}px, ${y}px) scale(${scale})` : '';
+  block.card.style.maxHeight = away ? `${room}px` : '';
+  block.home.classList.toggle('away', away);
+  block.home.classList.toggle('floating', x > 0); // over the diagrams, not just down its own column
 }
 
 function place(block) {
   block.el.style.left = `${block.data.x}px`;
   block.el.style.top = `${block.data.y}px`;
+  updateFollow(block);
 }
 
 // The card is named after its first diagram.
@@ -428,6 +739,9 @@ function paintTitle(block) {
   const title = (block.panels[0]?.data.title || '').trim();
   block.title.textContent = title || 'Untitled';
   block.title.classList.toggle('untitled', !title);
+  block.panels.forEach((panel) => {
+    panel.pillTitle.textContent = (panel.data.title || '').trim() || KIND_NAMES[panel.data.kind] || 'Diagram';
+  });
 }
 
 function paintKind(panel) {
@@ -441,15 +755,17 @@ function paintKind(panel) {
 }
 
 function paintStatus(panel, status, error) {
+  const changed = panel.data.status !== status;
   panel.data.status = status;
+  if (changed) drawRail(panel.block);
   panel.el.classList.toggle('working', status === 'working');
   panel.status.className = `status${status === 'error' ? ' error' : ''}`;
   panel.status.replaceChildren();
   if (status === 'working') {
-    panel.status.innerHTML = '<span class="dots"><i></i><i></i><i></i></span>Drawing';
+    panel.status.innerHTML = `<span class="spinner"></span>${isMockup(panel) ? 'Building' : 'Drawing'}`;
   } else if (status === 'error') {
     const label = document.createElement('span');
-    label.textContent = "Couldn't draw this";
+    label.textContent = isMockup(panel) ? "Couldn't build this" : "Couldn't draw this";
     label.title = error || '';
     const retry = document.createElement('button');
     retry.className = 'retry';
@@ -487,6 +803,9 @@ function startDrag(block, event) {
     window.removeEventListener('pointermove', move);
     window.removeEventListener('pointerup', end);
     block.el.classList.remove('dragging');
+    // The click that ends a drag must not also switch a prototype on.
+    block.dragged = moved;
+    setTimeout(() => { block.dragged = false; }, 0);
     if (moved) post({ type: 'moved', id: block.data.id, x: block.data.x, y: block.data.y });
   };
   window.addEventListener('pointermove', move);
@@ -503,9 +822,10 @@ function applyView({ animate = false } = {}) {
   const step = 24 * view.k * (view.k < 0.5 ? 2 : 1);
   viewport.style.backgroundSize = `${step}px ${step}px`;
   viewport.style.backgroundPosition = `${view.x}px ${view.y}px`;
+  blocks.forEach((block) => updateFollow(block));
   clearTimeout(viewTimer);
   const framed = autoFraming;
-  viewTimer = setTimeout(() => post({ type: 'view', x: view.x, y: view.y, k: view.k, auto: framed }), 140);
+  viewTimer = setTimeout(() => post({ type: 'view', x: view.x - LEFT_INSET, y: view.y, k: view.k, auto: framed }), 140);
 }
 
 function zoomAt(clientX, clientY, nextK, options) {
@@ -518,7 +838,7 @@ function zoomAt(clientX, clientY, nextK, options) {
 }
 
 function zoomCentered(nextK) {
-  zoomAt(window.innerWidth / 2, (window.innerHeight + TOP_INSET) / 2, nextK, { animate: true });
+  zoomAt((window.innerWidth + LEFT_INSET) / 2, (window.innerHeight + TOP_INSET) / 2, nextK, { animate: true });
 }
 
 function contentBounds() {
@@ -536,16 +856,16 @@ function contentBounds() {
 function fit({ animate = true } = {}) {
   const bounds = contentBounds();
   if (!bounds) {
-    Object.assign(view, { x: 0, y: 0, k: 1 });
+    Object.assign(view, { x: LEFT_INSET, y: 0, k: 1 });
     applyView({ animate });
     return;
   }
   const pad = 48;
-  const width = window.innerWidth - pad * 2;
+  const width = window.innerWidth - LEFT_INSET - pad * 2;
   const height = window.innerHeight - TOP_INSET - pad * 2;
   const k = Math.min(1, Math.max(MIN_ZOOM, Math.min(width / (bounds.x1 - bounds.x0), height / (bounds.y1 - bounds.y0))));
   view.k = k;
-  view.x = pad + (width - (bounds.x1 - bounds.x0) * k) / 2 - bounds.x0 * k;
+  view.x = LEFT_INSET + pad + (width - (bounds.x1 - bounds.x0) * k) / 2 - bounds.x0 * k;
   view.y = TOP_INSET + pad + Math.max(0, (height - (bounds.y1 - bounds.y0) * k) / 2) - bounds.y0 * k;
   applyView({ animate });
 }
@@ -555,7 +875,7 @@ function reveal(block) {
   const margin = 32;
   let dx = 0;
   let dy = 0;
-  if (rect.left < margin) dx = margin - rect.left;
+  if (rect.left < LEFT_INSET + margin) dx = LEFT_INSET + margin - rect.left;
   else if (rect.left + 380 > window.innerWidth) dx = window.innerWidth - margin - (rect.left + 380);
   if (rect.top < TOP_INSET + margin) dy = TOP_INSET + margin - rect.top;
   else if (rect.top + 200 > window.innerHeight) dy = window.innerHeight - margin - (rect.top + 200);
@@ -568,6 +888,9 @@ function reveal(block) {
 }
 
 viewport.addEventListener('wheel', (event) => {
+  // A following input can be taller than the window; its text scrolls in place.
+  const scroller = !event.ctrlKey && !event.metaKey && event.target.closest?.('.card-home.away .editor-mount');
+  if (scroller && scroller.scrollHeight > scroller.clientHeight) return;
   event.preventDefault();
   if (event.ctrlKey || event.metaKey) {
     zoomAt(event.clientX, event.clientY, view.k * Math.exp(-event.deltaY * 0.012));
@@ -614,14 +937,36 @@ viewport.addEventListener('dblclick', (event) => {
 function nextSpot() {
   const bounds = contentBounds();
   if (!bounds) {
-    return { x: Math.round((72 - view.x) / view.k), y: Math.round((TOP_INSET + 40 - view.y) / view.k) };
+    return { x: Math.round((LEFT_INSET + 72 - view.x) / view.k), y: Math.round((TOP_INSET + 40 - view.y) / view.k) };
   }
   return { x: bounds.x0, y: bounds.y1 + 56 };
 }
 
+// Test hook: counts anything Mermaid puts directly on the page that would actually be painted.
+let strayCount = 0;
+const strayKinds = {};
+new MutationObserver((records) => {
+  records.forEach((record) => record.addedNodes.forEach((node) => {
+    if (node !== workshop && node.nodeType === 1 && /^(d?mm\d|svg$)/i.test(node.id || node.tagName) && node.isConnected && getComputedStyle(node).visibility !== 'hidden') { strayCount += 1; strayKinds[`${node.tagName}#${node.id}|${node.getAttribute('style') || ''}`.slice(0, 120)] = 1; }
+  }));
+}).observe(document.body, { childList: true });
+
 // ---------------------------------------------------------------- bridge
 
 const handlers = {
+  // The sidebar opened, closed or was resized. What is on screen stays where it is relative
+  // to the visible canvas.
+  insets({ left }) {
+    const delta = left - LEFT_INSET;
+    if (!delta) return;
+    LEFT_INSET = left;
+    hint.style.marginLeft = `${left / 2}px`;
+    if (autoFraming) { fit({ animate: false }); return; }
+    const framed = autoFraming;
+    view.x += delta;
+    applyView();
+    autoFraming = framed;
+  },
   load({ project }) {
     Array.from(blocks.keys()).forEach(removeBlock);
     selectedId = null;
@@ -629,7 +974,8 @@ const handlers = {
     hint.hidden = blocks.size > 0;
     autoFraming = !project.view;
     if (project.view) {
-      Object.assign(view, project.view);
+      // Saved views are measured from the edge of the visible canvas, not of the window.
+      Object.assign(view, project.view, { x: project.view.x + LEFT_INSET });
       applyView();
     } else {
       fit({ animate: false });
@@ -666,8 +1012,8 @@ const handlers = {
       paintKind(panel);
       paintTitle(panel.block);
     }
-    if (source) render(panel, source, { preview });
-    else showBlank(panel);
+    if (source) draw(panel, source, { preview });
+    else if (!preview) showBlank(panel);
   },
   setStatus({ panel: id, status, error }) {
     const panel = panels.get(id);
@@ -680,8 +1026,21 @@ const handlers = {
     Object.assign(panel.data, { kind, source: source || '', title: title || '' });
     paintKind(panel);
     paintTitle(panel.block);
-    if (source) render(panel, source);
+    paintStatus(panel, panel.data.status || 'idle');
+    if (source) draw(panel, source);
     else showBlank(panel);
+  },
+  simulateCollapse({ panel: id, collapsed }) {
+    const panel = panels.get(id);
+    if (panel) setCollapsed(panel, collapsed);
+  },
+  // Tucks every diagram of an input into its stack, or opens them all.
+  collapseAll({ id, collapsed }) {
+    blocks.get(id)?.panels.forEach((panel) => setCollapsed(panel, collapsed));
+  },
+  restartMockup({ panel: id }) {
+    const panel = panels.get(id);
+    if (panel && isMockup(panel) && panel.data.source) showMockup(panel, panel.data.source);
   },
   zoom({ action }) {
     if (action === 'in') zoomCentered(view.k * 1.25);
@@ -715,16 +1074,49 @@ window.Delineate = {
   receive(message) {
     handlers[message.type]?.(message);
   },
+  // Where a copy of this block should go: right under it, or under everything if that is taken.
+  spotBelow(id) {
+    const block = blocks.get(id);
+    if (!block) return nextSpot();
+    const spot = { x: block.data.x, y: block.data.y + block.el.offsetHeight + 56 };
+    const size = { width: block.el.offsetWidth, height: block.el.offsetHeight };
+    const taken = Array.from(blocks.values()).some(({ data, el }) => (
+      data.x < spot.x + size.width && data.x + el.offsetWidth > spot.x
+      && data.y < spot.y + size.height && data.y + el.offsetHeight > spot.y
+    ));
+    return taken ? nextSpot() : spot;
+  },
+  // Test hook: pan as a person would, by a number of screen points.
+  debugPan(dx, dy) {
+    autoFraming = false;
+    view.x += dx;
+    view.y += dy;
+    applyView();
+  },
   // State for the end-to-end test hook.
   debugState() {
     return {
       view: { ...view },
       bounds: contentBounds(),
       window: [window.innerWidth, window.innerHeight],
+      inset: LEFT_INSET,
+      everStray: strayCount,
+      // What a measuring element Mermaid drops on the page would look like right now.
+      looseSVG: (() => {
+        const probe = document.body.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'svg'));
+        const style = getComputedStyle(probe);
+        const result = `${style.visibility} ${style.position} ${Math.round(probe.getBoundingClientRect().left)}`;
+        probe.remove();
+        return result;
+      })(),
+      strayKinds: Object.keys(strayKinds).slice(0, 12),
       blocks: Array.from(blocks.values()).map((block) => ({
         id: block.data.id,
         left: block.el.getBoundingClientRect().left,
         top: block.el.getBoundingClientRect().top,
+        card: { width: block.card.getBoundingClientRect().width, left: block.card.getBoundingClientRect().left, top: block.card.getBoundingClientRect().top, floating: block.home.classList.contains('floating') },
+        right: block.el.getBoundingClientRect().right,
+        rail: block.rail.querySelectorAll('circle').length,
         lines: Array.from(block.el.querySelectorAll('.editor .line')).map((node) => ({
           level: Number(node.dataset.level), kind: node.dataset.kind, text: node.textContent,
         })),
@@ -732,7 +1124,11 @@ window.Delineate = {
           id: panel.data.id,
           kind: panel.data.kind,
           status: panel.data.status,
-          drawn: Boolean(panel.stage.querySelector('svg')),
+          collapsed: Boolean(panel.data.collapsed),
+          inStack: panel.el.parentNode === block.stack,
+          left: panel.el.getBoundingClientRect().left,
+          drawn: Boolean(panel.stage.querySelector('svg, iframe')),
+          frame: panel.stage.querySelector('.mock')?.className || null,
           label: panel.kindLabel.textContent,
         })),
       })),
@@ -740,7 +1136,7 @@ window.Delineate = {
   },
   // Standalone SVG for export, with the card colour painted behind it.
   exportSVG(id) {
-    const art = panels.get(id)?.stage.querySelector('svg');
+    const art = panels.get(id)?.stage.querySelector(':scope > .art > svg');
     if (!art) return null;
     const copy = art.cloneNode(true);
     copy.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
@@ -761,7 +1157,8 @@ document.addEventListener('contextmenu', (event) => {
 
 darkQuery.addEventListener('change', () => {
   configureMermaid();
-  panels.forEach((panel) => { if (panel.data.source) render(panel, panel.data.source); });
+  // Mockups carry their own colours, and redrawing one would throw away where the person is in it.
+  panels.forEach((panel) => { if (panel.data.source && !isMockup(panel)) render(panel, panel.data.source); });
 });
 
 mermaid.registerLayoutLoaders(elkLayouts);

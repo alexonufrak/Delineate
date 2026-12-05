@@ -156,3 +156,38 @@ import Testing
         #expect(saved == block)
     }
 }
+
+@Suite struct MockupTests {
+    @Test func mockupsAreAskedForByLevelNotAsADiagramType() {
+        let prompt = DiagramPrompt.user(notes: "a sign in screen", kind: .lofi, previousSource: "<!doctype html>", repairError: nil)
+        #expect(prompt.contains("Requested level: lofi"))
+        #expect(prompt.contains("Previous prototype:"))
+        #expect(!prompt.contains("Requested type"))
+    }
+
+    @Test func mockupsUseTheirOwnPromptAndSchema() throws {
+        #expect(DiagramPrompt.system(for: .hifi) == MockupPrompt.system)
+        #expect(DiagramPrompt.system(for: .flowchart) == DiagramPrompt.system)
+        let schema = try JSONSerialization.jsonObject(with: Data(DiagramPrompt.schema(for: .wireframe).utf8)) as? [String: Any]
+        #expect((schema?["required"] as? [String]) == ["title", "html"])
+    }
+
+    @Test func parserReadsTheHTMLField() {
+        var parser = ClaudeStreamParser(field: "html")
+        let events = parser.consume(line: #"{"type":"result","is_error":false,"structured_output":{"title":"Sign In","html":"<!doctype html><html></html>"}}"#)
+        #expect(events == [.finished(DiagramResult(diagramType: "", title: "Sign In", source: "<!doctype html><html></html>"))])
+    }
+
+    @Test func autoNeverMeansAMockup() {
+        #expect(DiagramKind.diagrams.contains(.auto))
+        #expect(DiagramKind.mockups == [.wireframe, .lofi, .hifi])
+        #expect(DiagramKind.diagrams.allSatisfy { !$0.isMockup })
+    }
+
+    @Test func aMockupRenditionIsCachedAgainstTheText() {
+        var block = Block(x: 0, y: 0, text: "a sign in screen")
+        block.renditions[DiagramKind.hifi.rawValue] = Rendition(title: "Sign In", source: "<!doctype html>", digest: Block.digest(text: "a sign in screen"))
+        #expect(block.isCurrent(.hifi))
+        #expect(!block.isCurrent(.wireframe))
+    }
+}

@@ -9,6 +9,25 @@ A Mac app that turns what you write into diagrams, live. Type an outline of step
 - The ⋯ menu on a diagram redraws, copies it as an image or as Mermaid source, exports PNG or SVG, and removes it.
 - Scroll to pan, pinch or ⌘-scroll to zoom, drag an input by its header or any of its diagrams to move it.
 
+## Working with several diagrams
+
+- **Connectors fan out from the input.** The first diagram sits straight across from the input and every other one hangs from a line that runs over the top of the row, so no diagram reads as the source of the next.
+- **The input follows you inside its own block.** A row of diagrams can be much wider than the window. While any of that block is on screen, the input card rides along the leading edge of the view, the way a sticky header does, and it stops at the block's far edge so it never follows you to another input. The arrow in its header sends it back to its place until that place is in view again. A faint outline marks where it lives.
+- **Diagrams tuck into a stack.** The – button on a diagram shrinks it to a live thumbnail in a pile beside the input. The pile overlaps like a deck and fans out under the pointer; click a thumbnail to open it again. "Stack Diagrams" and "Open All Diagrams" in the input's ⋯ menu do the whole row at once. The choice is saved with the project.
+- The input and all its diagrams still move as one: drag the input's header or any diagram.
+
+## Mockups
+
+The type menu on a diagram ends with **Mockup**, which has three levels: Wireframe, Lo-fi and Hi-fi. A mockup is an interactive HTML prototype Claude writes from the same text, shown in a phone, tablet or desktop frame that Claude picks to suit the notes.
+
+- A prototype is a still picture until you click it, so panning and zooming the canvas keep working over it. Click it to use it, and click anywhere else to let go.
+- Each level is cached like any other type, so switching between levels already built for the current text costs nothing.
+- The ⋯ menu restarts the prototype, opens it in your browser, copies the HTML, or exports it as a file.
+- Auto only ever picks a Mermaid diagram. A mockup is always an explicit choice.
+- A hi-fi prototype takes roughly 40 seconds to build; it appears whole rather than streaming in.
+
+The prototype runs in a sandboxed frame (`showMockup` in `main.js`): scripts only, an opaque origin, a content policy that allows nothing outside the document, no navigation (`CanvasBridge`), and no access to the app bridge. The page reports whether it loaded or threw, and a load error goes back to Claude once for a repair, the same way a Mermaid parse error does. "Open in Browser" runs the page as an ordinary local file, outside that sandbox.
+
 ## Writing
 
 The input is an outliner. Every line has its own indent level, whether or not it has a bullet.

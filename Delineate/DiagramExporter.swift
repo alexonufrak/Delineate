@@ -29,6 +29,25 @@ enum DiagramExporter {
         }
     }
 
+    static func exportHTML(_ html: String, suggestedName: String) async {
+        guard let url = await chooseDestination(name: suggestedName, type: .html) else { return }
+        write(Data(html.utf8), to: url)
+    }
+
+    /// Opens a prototype as an ordinary page, outside the canvas frame.
+    static func openInBrowser(_ html: String, named name: String) {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Delineate/Prototypes", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let safe = name.components(separatedBy: CharacterSet(charactersIn: "/:\\")).joined(separator: " ")
+        let url = folder.appendingPathComponent("\(safe).html")
+        do {
+            try Data(html.utf8).write(to: url, options: .atomic)
+            NSWorkspace.shared.open(url)
+        } catch {
+            NSAlert(error: error).runModal()
+        }
+    }
+
     private static func chooseDestination(name: String, type: UTType) async -> URL? {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [type]
