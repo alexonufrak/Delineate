@@ -1,0 +1,79 @@
+# Delineate
+
+A Mac app that turns what you write into diagrams, live. Type an outline of steps and paths (or loose prose, a schedule, a list of entities) into an input on the canvas, pause, and a diagram draws itself beside the text. Keep writing and it redraws.
+
+- The sidebar lists projects. Each project is one canvas.
+- A canvas holds any number of inputs. Double-click empty space, or press ⇧⌘N, to add one.
+- Each input can feed several diagrams. Press + beside a diagram to add another view of the same text, for example a flowchart next to a sequence diagram.
+- The type menu sits on each diagram: Auto lets Claude choose, or pick Flowchart, Sequence, State, Entity Relationship, Class, Mind Map, Timeline, Gantt, Journey, or Quadrant. Every type drawn is kept, so switching back to one is instant and only a type that is missing or out of date for the current text is sent to Claude.
+- The ⋯ menu on a diagram redraws, copies it as an image or as Mermaid source, exports PNG or SVG, and removes it.
+- Scroll to pan, pinch or ⌘-scroll to zoom, drag an input by its header or any of its diagrams to move it.
+
+## Writing
+
+The input is an outliner. Every line has its own indent level, whether or not it has a bullet.
+
+| Key | Does |
+| --- | --- |
+| Tab, Shift-Tab (or ⌘], ⌘[) | Indent or outdent the current line, or every selected line |
+| `- ` or `1. ` at the start of a line | Turn the line into a bullet or a numbered step |
+| Return | New line at the same level and style. On an empty line it steps back out |
+| Delete at the start of a line | Remove the bullet, then the indent |
+| ⇧⌘8, ⇧⌘7 | Toggle bullet, toggle number |
+| ⌘B, ⌘I, ⌘U | Bold, italic, underline |
+
+Pasted text keeps its indentation and list markers.
+
+## Requirements
+
+- macOS 26 or later, Xcode 26 or later (the interface uses Liquid Glass).
+- [Claude Code](https://code.claude.com) installed and signed in (`claude auth login`). Delineate uses your existing Claude subscription through the CLI, so there is no API key to manage.
+
+## Build and run
+
+```sh
+open Delineate.xcodeproj        # then Run
+# or
+xcodebuild -project Delineate.xcodeproj -scheme Delineate -configuration Release -derivedDataPath build build
+open build/Build/Products/Release/Delineate.app
+```
+
+The Xcode project is generated from `project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen). Run `xcodegen generate` after adding or removing source files.
+
+Run the tests with `xcodebuild -project Delineate.xcodeproj -scheme Delineate -derivedDataPath build test`.
+
+## How it works
+
+```
+ typing ─► input card (web canvas) ─► AppModel ─► claude --print ─► Mermaid source ─► canvas renders SVG
+              plain outline            0.65s pause    Opus 5.5         streamed, validated
+```
+
+1. **Canvas** (`Web/src`, bundled into `Delineate/Resources/canvas`). One `WKWebView` draws the whole canvas: pan and zoom, the input cards, and the diagrams. The editor (`editor.js`) is a ProseMirror document made of flat lines that each carry an indent level, which is flattened to a plain outline before it leaves the page.
+2. **Generation** (`AppModel.swift`, `ClaudeRunner.swift`, `DiagramPrompt.swift`). After a short pause in typing, the app runs `claude --print` once per diagram type shown beside the input, with a JSON schema, no tools, and no user settings, and reads the answer as a stream. A newer edit cancels the run in flight. The previous diagram is sent along so an edit revises the picture instead of redrawing it from nothing.
+3. **Rendering** (`main.js`). Mermaid 12 draws the SVG. Flowcharts use the ELK layout engine, with the standard layout as a fallback when ELK fails or buries the first step. A first drawing streams in line by line. If the final source does not parse, the parser's error goes back to Claude once for a repair, and the last good diagram stays on screen meanwhile.
+4. **Storage** (`ProjectStore.swift`). One JSON file per project in `~/Library/Application Support/Delineate/Projects`. Deleted projects go to the Trash.
+
+The model, effort level, and the path to `claude` are in Settings (⌘,).
+
+## Changing the canvas
+
+```sh
+cd Web
+npm install
+npm run build     # writes bundle.js, index.html and canvas.css into Delineate/Resources/canvas
+```
+
+The built bundle is checked in, so the app builds without Node.
+
+## Testing the real app from a script
+
+Debug builds read a few environment variables (see `DebugHooks.swift`) that type into an input, wait, and write a PNG of the canvas plus a JSON status file:
+
+```sh
+open -n build/Build/Products/Debug/Delineate.app \
+  --env DELINEATE_DATA_DIR=/tmp/delineate-test \
+  --env DELINEATE_DEMO_HTML='login flow<ul><li>enter email</li><li>if unknown, sign up</li></ul>' \
+  --env DELINEATE_SNAPSHOT=/tmp/delineate-test/shot.png \
+  --env DELINEATE_SNAPSHOT_AFTER=15 --env DELINEATE_QUIT=1
+```

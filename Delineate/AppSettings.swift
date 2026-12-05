@@ -1,0 +1,33 @@
+import Foundation
+import Observation
+
+/// Preferences, kept in UserDefaults.
+@Observable
+final class AppSettings {
+    static let models: [(id: String, name: String)] = [
+        ("claude-opus-5-5", "Claude Opus 5.5"),
+        ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+        ("claude-haiku-5-5", "Claude Haiku 5.5"),
+    ]
+    static let efforts: [(id: String, name: String)] = [
+        ("low", "Fast"),
+        ("medium", "Balanced"),
+        ("high", "Thorough"),
+    ]
+
+    @ObservationIgnored private let defaults: UserDefaults
+
+    var model: String { didSet { defaults.set(model, forKey: "model") } }
+    var effort: String { didSet { defaults.set(effort, forKey: "effort") } }
+    /// Optional path to the `claude` binary, for installs in unusual places.
+    var claudePath: String { didSet { defaults.set(claudePath, forKey: "claudePath") } }
+    var lastProjectID: String? { didSet { defaults.set(lastProjectID, forKey: "lastProjectID") } }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        model = defaults.string(forKey: "model") ?? Self.models[0].id
+        effort = defaults.string(forKey: "effort") ?? Self.efforts[0].id
+        claudePath = defaults.string(forKey: "claudePath") ?? ""
+        lastProjectID = defaults.string(forKey: "lastProjectID")
+    }
+}

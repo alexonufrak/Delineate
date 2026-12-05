@@ -1,0 +1,244 @@
+import AppKit
+import WebKit
+
+/// Environment-driven hooks for exercising the real app end to end from a script.
+///   DELINEATE_DATA_DIR         keep projects somewhere other than Application Support
+///   DELINEATE_DEMO_HTML        after launch, type this into a new input as a person would
+///   DELINEATE_SNAPSHOT         write a PNG of the canvas, plus a .json status file, to this path
+///   DELINEATE_SNAPSHOT_AFTER   seconds to wait before the snapshot (default 4)
+///   DELINEATE_FIT              zoom to fit before the snapshot
+///   DELINEATE_APPEARANCE       "dark" or "light"
+///   DELINEATE_SCRIPT           run the scripted editing scenario and write its checks to this path
+///   DELINEATE_QUIT             quit after the snapshot
+enum DebugHooks {
+    static func canvasDidLoad(_ model: AppModel) {
+        #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        if let appearance = environment["DELINEATE_APPEARANCE"] {
+            NSApp.appearance = NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua)
+        }
+        if let output = environment["DELINEATE_SCRIPT"], !output.isEmpty {
+            Task { await runScript(model, output: output) }
+            return
+        }
+        if let html = environment["DELINEATE_DEMO_HTML"], !html.isEmpty, let projectID = model.selectedProjectID {
+            let block = Block(x: 0, y: 0)
+            model.store.update(projectID) { $0.blocks = [block]; $0.view = nil }
+            model.selectedProjectID = nil
+            model.selectedProjectID = projectID
+            model.canvas.send("simulateTyping", ["id": block.id.uuidString, "html": html])
+        }
+        guard let path = environment["DELINEATE_SNAPSHOT"], !path.isEmpty else { return }
+        let delay = Double(environment["DELINEATE_SNAPSHOT_AFTER"] ?? "") ?? 4
+        Task {
+            try? await Task.sleep(for: .seconds(delay))
+            if environment["DELINEATE_DEMO_HTML"] != nil || environment["DELINEATE_FIT"] != nil { model.zoom("fit") }
+            try? await Task.sleep(for: .milliseconds(600))
+            await snapshot(model.canvas.webView, to: path)
+            let report: [String: Any] = [
+                "canvas": await model.canvas.call("return window.Delineate.debugState()") ?? [:],
+                "notice": model.notice ?? "",
+                "blocks": (model.selectedProject?.blocks ?? []).map { block in
+                    ["text": block.text, "settled": model.isSettled(block.id),
+                     "panels": block.panels.map { panel in
+                         ["kind": panel.kind.rawValue, "title": block.rendition(panel.kind)?.title ?? "",
+                          "source": block.rendition(panel.kind)?.source ?? "",
+                          "error": model.statuses[DrawKey(block: block.id, kind: panel.kind)]?.message ?? ""]
+                     }] as [String: Any]
+                },
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted]) {
+                try? data.write(to: URL(fileURLWithPath: path + ".json"))
+            }
+            if environment["DELINEATE_QUIT"] != nil { NSApp.terminate(nil) }
+        }
+        #endif
+    }
+
+    #if DEBUG
+    private static func snapshot(_ webView: WKWebView, to path: String) async {
+        guard let image = try? await webView.takeSnapshot(configuration: nil),
+              let tiff = image.tiffRepresentation,
+              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
+        else { return }
+        try? png.write(to: URL(fileURLWithPath: path))
+    }
+
+    /// Drives the real app through the paths a person takes, calling Claude for real, and
+    /// records whether each one ended in the right state.
+    private static func runScript(_ model: AppModel, output: String) async {
+        var checks: [[String: Any]] = []
+        func check(_ name: String, _ pass: Bool, _ detail: String = "") {
+            checks.append(["name": name, "pass": pass, "detail": detail])
+        }
+        func finish() {
+            if let data = try? JSONSerialization.data(withJSONObject: ["checks": checks], options: [.prettyPrinted]) {
+                try? data.write(to: URL(fileURLWithPath: output))
+            }
+            NSApp.terminate(nil)
+        }
+        func block(_ id: UUID) -> Block? {
+            model.store.projects.flatMap(\.blocks).first { $0.id == id }
+        }
+        func pause(_ seconds: Double) async {
+            try? await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
+        }
+        func type(_ id: UUID, _ html: String) {
+            model.canvas.send("simulateTyping", ["id": id.uuidString, "html": html])
+        }
+        func press(_ id: UUID, _ key: String, line: Int, shift: Bool = false) {
+            model.canvas.send("simulateKey", ["id": id.uuidString, "key": key, "line": line, "shift": shift])
+        }
+        /// Waits until nothing is drawing and every diagram of the block matches its current text.
+        func settle(_ id: UUID, timeout: Double = 60) async -> Bool {
+            let start = Date()
+            while Date().timeIntervalSince(start) < timeout {
+                await pause(0.25)
+                guard let current = block(id), model.isSettled(id) else { continue }
+                if current.panels.allSatisfy({ current.isCurrent($0.kind) }) { return true }
+            }
+            return false
+        }
+        func newInput(expecting count: Int) async -> UUID? {
+            model.newInput()
+            for _ in 0..<20 {
+                await pause(0.15)
+                if let blocks = model.selectedProject?.blocks, blocks.count == count { return blocks.last?.id }
+            }
+            return nil
+        }
+        func shown(_ id: UUID) async -> [String: Any] {
+            let state = await model.canvas.call("return window.Delineate.debugState()") as? [String: Any] ?? [:]
+            return (state["blocks"] as? [[String: Any]])?.first { $0["id"] as? String == id.uuidString } ?? [:]
+        }
+        func panels(_ id: UUID) async -> [[String: Any]] { await shown(id)["panels"] as? [[String: Any]] ?? [] }
+        func source(_ id: UUID, _ kind: DiagramKind) -> String { block(id)?.rendition(kind)?.source ?? "" }
+
+        // 1. A new input on an empty canvas appears where it can be seen.
+        model.newProject()
+        guard let projectID = model.selectedProjectID else { return finish() }
+        await pause(0.6)
+        guard let first = await newInput(expecting: 1) else {
+            check("new input on an empty canvas", false, "no block was created")
+            return finish()
+        }
+        await pause(0.5)
+        let placed = await shown(first)
+        let left = placed["left"] as? Double ?? -1
+        let top = placed["top"] as? Double ?? -1
+        check("new input on an empty canvas is on screen", left >= 16 && top >= 52, "left \(left), top \(top)")
+
+        // 2. The outline editor: Tab indents any line without turning it into a bullet.
+        type(first, "<p data-level=\"0\">refund request</p><p data-level=\"0\">customer asks for a refund</p><p data-level=\"0\" data-kind=\"bullet\">check the order date</p>")
+        await pause(0.3)
+        press(first, "Tab", line: 1)
+        press(first, "Tab", line: 2)
+        press(first, "Tab", line: 2)
+        press(first, "Tab", line: 2, shift: true)
+        await pause(0.5)
+        let lines = await shown(first)["lines"] as? [[String: Any]] ?? []
+        let levels = lines.map { $0["level"] as? Int ?? -1 }
+        let kinds = lines.map { $0["kind"] as? String ?? "" }
+        check("Tab indents plain and bulleted lines, Shift-Tab outdents",
+              levels == [0, 1, 1] && kinds == ["plain", "plain", "bullet"], "levels \(levels), kinds \(kinds)")
+        check("the outline Claude reads keeps the indentation",
+              block(first)?.text == "refund request\n  customer asks for a refund\n  - check the order date",
+              (block(first)?.text ?? "").replacingOccurrences(of: "\n", with: " / "))
+
+        // 3. First drawing.
+        let base = "refund request<ul><li>customer asks for a refund</li><li>if the order is older than 30 days, deny it</li><li>otherwise refund in full</li>"
+        type(first, base + "</ul>")
+        let drewFirst = await settle(first)
+        let firstSource = source(first, .auto)
+        check("first drawing", drewFirst, firstSource.split(separator: "\n").first.map(String.init) ?? "")
+
+        // 4. An edit, then another edit that lands while Claude is still answering the first.
+        type(first, base + "<li>then email the customer</li></ul>")
+        await pause(2.4)
+        let edited = base + "<li>then email the customer</li><li>escalate to a manager if they complain</li></ul>"
+        type(first, edited)
+        let redrew = await settle(first)
+        let editedSource = source(first, .auto)
+        check("edit during a run ends on the latest text", redrew && editedSource.lowercased().contains("manager"),
+              "changed: \(editedSource != firstSource)")
+
+        // 5. Type a line, let a run start, then delete the line. The reverted text must win.
+        type(first, edited.replacingOccurrences(of: "</ul>", with: "<li>zebra crossing review</li></ul>"))
+        await pause(1.7)
+        type(first, edited)
+        await pause(10)
+        check("reverting an edit keeps the earlier diagram",
+              source(first, .auto) == editedSource && model.isSettled(first),
+              "settled \(model.isSettled(first)), zebra: \(source(first, .auto).lowercased().contains("zebra"))")
+
+        // 6. Switching type: a new type is drawn once, and going back and forth after that
+        //    never calls Claude again while the text is unchanged.
+        guard let panel = block(first)?.panels.first?.id else { return finish() }
+        var before = model.requestCount
+        model.setKind(.sequence, for: panel, of: first, in: projectID)
+        let drewSequence = await settle(first)
+        check("a type not drawn yet is drawn once",
+              drewSequence && model.requestCount == before + 1 && source(first, .sequence).hasPrefix("sequenceDiagram"),
+              "requests +\(model.requestCount - before)")
+        before = model.requestCount
+        model.setKind(.auto, for: panel, of: first, in: projectID)
+        await pause(1.2)
+        let backToAuto = await panels(first).first ?? [:]
+        model.setKind(.sequence, for: panel, of: first, in: projectID)
+        await pause(1.2)
+        let backToSequence = await panels(first).first ?? [:]
+        check("switching between drawn types does not redraw",
+              model.requestCount == before && model.isSettled(first)
+                && backToAuto["drawn"] as? Bool == true && (backToAuto["label"] as? String ?? "").hasPrefix("Auto")
+                && backToSequence["drawn"] as? Bool == true && backToSequence["label"] as? String == "Sequence",
+              "requests +\(model.requestCount - before), labels \(backToAuto["label"] ?? "?") then \(backToSequence["label"] ?? "?")")
+
+        // 7. A second diagram from the same text, then an edit that must update both.
+        before = model.requestCount
+        model.addPanel(.auto, to: first, in: projectID)
+        await pause(1.2)
+        var both = await panels(first)
+        check("a second diagram reuses what is already drawn",
+              both.count == 2 && both.allSatisfy { $0["drawn"] as? Bool == true } && model.requestCount == before,
+              "\(both.count) panels, requests +\(model.requestCount - before)")
+        type(first, edited.replacingOccurrences(of: "</ul>", with: "<li>finally close the ticket</li></ul>"))
+        let bothRedrew = await settle(first)
+        both = await panels(first)
+        check("an edit redraws every diagram of the input",
+              bothRedrew && model.requestCount == before + 2
+                && source(first, .auto).lowercased().contains("ticket") && source(first, .sequence).lowercased().contains("ticket")
+                && both.allSatisfy { $0["drawn"] as? Bool == true && $0["status"] as? String == "idle" },
+              "requests +\(model.requestCount - before)")
+
+        // 8. Leave the project while a run is in flight, then come back.
+        guard let second = await newInput(expecting: 2) else {
+            check("second input", false, "no block was created")
+            return finish()
+        }
+        type(second, "the client calls the server, the server checks the cache, on a miss it asks the database and writes an audit log entry")
+        await pause(1.6)
+        model.newProject()
+        let finishedAway = await settle(second)
+        model.selectedProjectID = projectID
+        await pause(2.5)
+        let reopened = await panels(first) + (await panels(second))
+        check("a run finishes while its project is closed", finishedAway && source(second, .auto).lowercased().contains("log"))
+        check("reopening shows every diagram, none stuck drawing",
+              reopened.count == 3 && reopened.allSatisfy { $0["drawn"] as? Bool == true && $0["status"] as? String == "idle" },
+              "\(reopened.map { "\($0["status"] ?? "?")/\($0["drawn"] ?? "?")" })")
+
+        // 9. Export.
+        if let drawing = await model.canvas.call("return window.Delineate.exportSVG(id)", arguments: ["id": panel.uuidString]) as? [String: Any] {
+            let png = await DiagramExporter.pngData(for: drawing)
+            check("PNG export", (png?.count ?? 0) > 8_000, "\(png?.count ?? 0) bytes")
+        } else {
+            check("PNG export", false, "the canvas returned no drawing")
+        }
+
+        model.zoom("fit")
+        await pause(0.8)
+        await snapshot(model.canvas.webView, to: output + ".png")
+        finish()
+    }
+    #endif
+}

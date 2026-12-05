@@ -1,0 +1,605 @@
+import AppKit
+import Observation
+import SwiftUI
+
+enum BlockStatus: Equatable {
+    case idle
+    case working
+    case error(String)
+
+    var name: String {
+        switch self {
+        case .idle: "idle"
+        case .working: "working"
+        case .error: "error"
+        }
+    }
+
+    var message: String? {
+        if case .error(let message) = self { return message }
+        return nil
+    }
+}
+
+/// One drawing job: a block's text in one diagram type. Every panel of that type in the block
+/// shows its result, so the work and its status are tracked per key, not per panel.
+struct DrawKey: Hashable {
+    var block: UUID
+    var kind: DiagramKind
+}
+
+/// Ties the pieces together: the project store, the canvas page, and the Claude calls.
+@Observable
+final class AppModel {
+    let store: ProjectStore
+    let settings: AppSettings
+    @ObservationIgnored let canvas = CanvasBridge()
+
+    var selectedProjectID: UUID? {
+        didSet {
+            guard selectedProjectID != oldValue else { return }
+            settings.lastProjectID = selectedProjectID?.uuidString
+            loadCanvas()
+        }
+    }
+
+    /// Current canvas zoom, shown in the zoom control.
+    private(set) var zoom = 1.0
+    /// A problem the person has to fix outside the canvas, such as Claude Code not being signed in.
+    var notice: String?
+    private(set) var statuses: [DrawKey: BlockStatus] = [:]
+    /// How many times Claude has been asked for a diagram since launch.
+    @ObservationIgnored private(set) var requestCount = 0
+
+    /// How long to wait after the last keystroke before redrawing.
+    static let typingPause = Duration.milliseconds(650)
+    /// Notes shorter than this aren't worth a diagram yet.
+    static let minimumCharacters = 6
+
+    @ObservationIgnored private var debounces: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var generations: [DrawKey: Task<Void, Never>] = [:]
+    @ObservationIgnored private var awaitingRender: [DrawKey: PendingDiagram] = [:]
+    @ObservationIgnored private var canvasReady = false
+
+    private struct PendingDiagram {
+        var projectID: UUID
+        var result: DiagramResult
+        var digest: String
+        var isRepair: Bool
+    }
+
+    init(store: ProjectStore = ProjectStore(directory: ProjectStore.defaultDirectory), settings: AppSettings = AppSettings()) {
+        self.store = store
+        self.settings = settings
+        canvas.onMessage = { [weak self] message in self?.receive(message) }
+
+        if store.projects.isEmpty {
+            store.create(name: "Welcome", blocks: [Welcome.block])
+        }
+        let last = settings.lastProjectID.flatMap(UUID.init(uuidString:))
+        selectedProjectID = store.project(last)?.id ?? store.projects.first?.id
+    }
+
+    var selectedProject: Project? { store.project(selectedProjectID) }
+
+    private func block(_ blockID: UUID, in projectID: UUID) -> Block? {
+        store.project(projectID)?.blocks.first { $0.id == blockID }
+    }
+
+    /// Whether any diagram of this block is being drawn or failed to draw.
+    func isSettled(_ blockID: UUID) -> Bool {
+        !statuses.keys.contains { $0.block == blockID }
+    }
+
+    // MARK: Projects
+
+    func newProject() {
+        let existing = Set(store.projects.map(\.name))
+        var name = "Untitled"
+        var number = 2
+        while existing.contains(name) {
+            name = "Untitled \(number)"
+            number += 1
+        }
+        selectedProjectID = store.create(name: name).id
+    }
+
+    func rename(_ id: UUID, to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        store.update(id) { $0.name = trimmed }
+    }
+
+    func deleteProject(_ id: UUID) {
+        store.project(id)?.blocks.forEach { cancelWork(for: $0.id) }
+        let index = store.projects.firstIndex { $0.id == id }
+        store.delete(id)
+        if selectedProjectID == id {
+            let next = index.map { min($0, store.projects.count - 1) }
+            selectedProjectID = next.flatMap { $0 >= 0 ? store.projects[$0].id : nil }
+        }
+    }
+
+    // MARK: Canvas commands
+
+    func newInput() {
+        guard selectedProjectID != nil else { return }
+        canvas.send("requestCreate")
+    }
+
+    func zoom(_ action: String) {
+        canvas.send("zoom", ["action": action])
+    }
+
+    private func loadCanvas() {
+        guard canvasReady else { return }
+        // Reloading the page drops any render it still owed an answer for, so diagrams waiting
+        // on that answer are accepted as they are.
+        for (key, pending) in awaitingRender { commit(pending, for: key) }
+        awaitingRender.removeAll()
+        guard let project = selectedProject else {
+            canvas.send("load", ["project": ["blocks": [[String: Any]]()]])
+            return
+        }
+        var payload: [String: Any] = ["blocks": project.blocks.map(payload(for:))]
+        if let view = project.view {
+            payload["view"] = ["x": view.x, "y": view.y, "k": view.k]
+            zoom = view.k
+        }
+        canvas.send("load", ["project": payload])
+    }
+
+    private func payload(for block: Block) -> [String: Any] {
+        [
+            "id": block.id.uuidString,
+            "x": block.x,
+            "y": block.y,
+            "html": block.html,
+            "panels": block.panels.map { payload(for: $0, in: block) },
+        ]
+    }
+
+    private func payload(for panel: Panel, in block: Block) -> [String: Any] {
+        let rendition = block.rendition(panel.kind)
+        let status = statuses[DrawKey(block: block.id, kind: panel.kind)] ?? .idle
+        var payload: [String: Any] = [
+            "id": panel.id.uuidString,
+            "kind": panel.kind.rawValue,
+            "title": rendition?.title ?? "",
+            "source": rendition?.source ?? "",
+            "status": status.name,
+        ]
+        if let message = status.message { payload["error"] = message }
+        return payload
+    }
+
+    // MARK: Messages from the canvas
+
+    private func receive(_ message: [String: Any]) {
+        guard let type = message["type"] as? String else { return }
+        let blockID = (message["id"] as? String).flatMap(UUID.init(uuidString:))
+        let panelID = (message["panel"] as? String).flatMap(UUID.init(uuidString:))
+
+        switch type {
+        case "ready":
+            canvasReady = true
+            loadCanvas()
+            DebugHooks.canvasDidLoad(self)
+
+        case "view":
+            guard let projectID = selectedProjectID,
+                  let x = message["x"] as? Double, let y = message["y"] as? Double, let k = message["k"] as? Double
+            else { return }
+            zoom = k
+            // A view the canvas framed by itself isn't saved; it reframes on the next open.
+            guard message["auto"] as? Bool != true else { return }
+            store.update(projectID, touch: false) { $0.view = CanvasView(x: x, y: y, k: k) }
+
+        case "create":
+            guard let projectID = selectedProjectID,
+                  let x = message["x"] as? Double, let y = message["y"] as? Double
+            else { return }
+            let block = Block(x: x, y: y)
+            store.update(projectID) { $0.blocks.append(block) }
+            canvas.send("addBlock", ["block": payload(for: block), "focus": true])
+
+        case "moved":
+            guard let projectID = selectedProjectID, let blockID,
+                  let x = message["x"] as? Double, let y = message["y"] as? Double
+            else { return }
+            store.updateBlock(blockID, in: projectID) { $0.x = x; $0.y = y }
+
+        case "text":
+            guard let projectID = selectedProjectID, let blockID,
+                  let html = message["html"] as? String, let text = message["text"] as? String
+            else { return }
+            textChanged(blockID, in: projectID, html: html, text: text)
+
+        case "rendered":
+            guard let projectID = selectedProjectID, let blockID, let panelID,
+                  let kind = block(blockID, in: projectID)?.panels.first(where: { $0.id == panelID })?.kind
+            else { return }
+            diagramRendered(DrawKey(block: blockID, kind: kind), ok: message["ok"] as? Bool ?? false, error: message["error"] as? String)
+
+        case "retry":
+            guard let projectID = selectedProjectID, let blockID, let panelID,
+                  let kind = block(blockID, in: projectID)?.panels.first(where: { $0.id == panelID })?.kind
+            else { return }
+            generate(DrawKey(block: blockID, kind: kind), in: projectID, force: true)
+
+        case "kindMenu":
+            guard let projectID = selectedProjectID, let blockID, let panelID, let point = point(in: message),
+                  let current = block(blockID, in: projectID)?.panels.first(where: { $0.id == panelID })?.kind
+            else { return }
+            showKindMenu(at: point, checked: current) { [weak self] kind in
+                self?.setKind(kind, for: panelID, of: blockID, in: projectID)
+            }
+
+        case "addPanel":
+            guard let projectID = selectedProjectID, let blockID, let point = point(in: message) else { return }
+            showKindMenu(at: point, checked: nil) { [weak self] kind in
+                self?.addPanel(kind, to: blockID, in: projectID)
+            }
+
+        case "panelMenu":
+            guard let blockID, let panelID, let point = point(in: message) else { return }
+            showPanelMenu(for: panelID, of: blockID, at: point)
+
+        case "blockMenu":
+            guard let blockID, let point = point(in: message) else { return }
+            showBlockMenu(for: blockID, at: point)
+
+        default:
+            break
+        }
+    }
+
+    private func point(in message: [String: Any]) -> NSPoint? {
+        guard let x = message["x"] as? Double, let y = message["y"] as? Double else { return nil }
+        return NSPoint(x: x, y: y)
+    }
+
+    // MARK: Drawing
+
+    private func textChanged(_ blockID: UUID, in projectID: UUID, html: String, text: String) {
+        store.updateBlock(blockID, in: projectID) { $0.html = html; $0.text = text }
+        debounces[blockID]?.cancel()
+
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Clearing the text clears every diagram drawn from it.
+            cancelWork(for: blockID)
+            store.updateBlock(blockID, in: projectID) { $0.renditions = [:] }
+            for panel in block(blockID, in: projectID)?.panels ?? [] {
+                sendIfVisible(projectID, "setDiagram", ["panel": panel.id.uuidString, "source": "", "title": ""])
+                sendIfVisible(projectID, "setStatus", ["panel": panel.id.uuidString, "status": "idle"])
+            }
+            return
+        }
+
+        debounces[blockID] = Task { [weak self] in
+            try? await Task.sleep(for: Self.typingPause)
+            guard !Task.isCancelled, let self else { return }
+            // One run per distinct type shown beside this input.
+            let kinds = Set(self.block(blockID, in: projectID)?.panels.map(\.kind) ?? [])
+            for kind in kinds { self.generate(DrawKey(block: blockID, kind: kind), in: projectID) }
+        }
+    }
+
+    func generate(_ key: DrawKey, in projectID: UUID, force: Bool = false, repairing failed: (source: String, error: String)? = nil) {
+        guard let block = block(key.block, in: projectID) else { return }
+        let notes = block.notes
+        let digest = Block.digest(text: notes)
+        let rendition = block.rendition(key.kind)
+        let alreadyDrawn = !force && failed == nil && block.isCurrent(key.kind)
+
+        if notes.count < Self.minimumCharacters || alreadyDrawn {
+            // Nothing to draw for this text. A run started for an earlier version of it (say a
+            // word that was typed and then deleted) must not land afterwards.
+            if generations[key] != nil || awaitingRender[key] != nil {
+                generations.removeValue(forKey: key)?.cancel()
+                awaitingRender[key] = nil
+                setStatus(.idle, for: key, in: projectID)
+                send(to: key, in: projectID, "setDiagram", ["source": rendition?.source ?? "", "title": rendition?.title ?? ""])
+            }
+            return
+        }
+
+        guard let executable = ClaudeRunner.locate(override: settings.claudePath) else {
+            notice = ClaudeError.notInstalled.errorDescription
+            setStatus(.error("Claude Code wasn't found."), for: key, in: projectID)
+            return
+        }
+
+        generations[key]?.cancel()
+        awaitingRender[key] = nil
+        setStatus(.working, for: key, in: projectID)
+        requestCount += 1
+
+        let previous = rendition?.source ?? ""
+        let request = DiagramRequest(
+            notes: notes,
+            kind: key.kind,
+            previousSource: failed?.source ?? (previous.isEmpty ? nil : previous),
+            repairError: failed?.error,
+            model: settings.model,
+            effort: settings.effort,
+            executable: executable
+        )
+        let shownLines = previous.split(separator: "\n").count
+
+        generations[key] = Task { [weak self] in
+            do {
+                for try await event in ClaudeRunner.stream(request) {
+                    guard let self, !Task.isCancelled else { return }
+                    switch event {
+                    case .partial(let source):
+                        // A first drawing streams in line by line. A redraw only swaps in once the
+                        // new source has caught up, so an existing diagram never shrinks and regrows.
+                        let lines = source.split(separator: "\n").count
+                        guard lines >= 2, Double(lines) >= Double(shownLines) * 0.85 else { continue }
+                        self.send(to: key, in: projectID, "setDiagram", ["source": source, "preview": true])
+
+                    case .finished(let result):
+                        self.notice = nil
+                        let pending = PendingDiagram(projectID: projectID, result: result, digest: digest, isRepair: failed != nil)
+                        if self.selectedProjectID == projectID {
+                            // The canvas reports back whether the source actually renders.
+                            self.awaitingRender[key] = pending
+                            self.send(to: key, in: projectID, "setDiagram", ["source": result.source, "title": result.title])
+                        } else {
+                            self.commit(pending, for: key)
+                        }
+                    }
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                if let claudeError = error as? ClaudeError, claudeError == .notSignedIn || claudeError == .notInstalled {
+                    self.notice = message
+                }
+                self.generations[key] = nil
+                self.setStatus(.error(message), for: key, in: projectID)
+            }
+        }
+    }
+
+    private func diagramRendered(_ key: DrawKey, ok: Bool, error: String?) {
+        guard let pending = awaitingRender.removeValue(forKey: key) else {
+            // A stored diagram failed to draw while opening a project.
+            if !ok, let projectID = selectedProjectID, generations[key] == nil {
+                setStatus(.error(error ?? "This diagram couldn't be drawn."), for: key, in: projectID)
+            }
+            return
+        }
+        if ok {
+            commit(pending, for: key)
+            return
+        }
+        if !pending.isRepair {
+            // One automatic repair: hand the parser's complaint back to the model.
+            generate(key, in: pending.projectID, force: true,
+                     repairing: (source: pending.result.source, error: error ?? "Unknown syntax error"))
+            return
+        }
+        // Still broken. Put the last good diagram back and let the person retry.
+        generations[key] = nil
+        let lastGood = block(key.block, in: pending.projectID)?.rendition(key.kind)
+        send(to: key, in: pending.projectID, "setDiagram", ["source": lastGood?.source ?? "", "title": lastGood?.title ?? ""])
+        setStatus(.error(error ?? "Claude wrote a diagram that couldn't be drawn."), for: key, in: pending.projectID)
+    }
+
+    private func commit(_ pending: PendingDiagram, for key: DrawKey) {
+        store.updateBlock(key.block, in: pending.projectID) { block in
+            block.renditions[key.kind.rawValue] = Rendition(
+                title: pending.result.title, source: pending.result.source, digest: pending.digest
+            )
+        }
+        generations[key] = nil
+        setStatus(.idle, for: key, in: pending.projectID)
+    }
+
+    private func cancelWork(for blockID: UUID) {
+        debounces.removeValue(forKey: blockID)?.cancel()
+        for key in generations.keys where key.block == blockID { generations.removeValue(forKey: key)?.cancel() }
+        for key in awaitingRender.keys where key.block == blockID { awaitingRender[key] = nil }
+        for key in statuses.keys where key.block == blockID { statuses[key] = nil }
+    }
+
+    /// Stops drawing a type no panel of the block shows any more.
+    private func cancelIfUnused(_ key: DrawKey, in projectID: UUID) {
+        guard block(key.block, in: projectID)?.panels.contains(where: { $0.kind == key.kind }) != true else { return }
+        generations.removeValue(forKey: key)?.cancel()
+        awaitingRender[key] = nil
+        statuses[key] = nil
+    }
+
+    private func setStatus(_ status: BlockStatus, for key: DrawKey, in projectID: UUID) {
+        statuses[key] = status == .idle ? nil : status
+        var payload: [String: Any] = ["status": status.name]
+        if let message = status.message { payload["error"] = message }
+        send(to: key, in: projectID, "setStatus", payload)
+    }
+
+    /// Sends a message to every panel showing this key, if its project is on screen.
+    private func send(to key: DrawKey, in projectID: UUID, _ type: String, _ payload: [String: Any]) {
+        guard selectedProjectID == projectID else { return }
+        for panel in block(key.block, in: projectID)?.panels ?? [] where panel.kind == key.kind {
+            var message = payload
+            message["panel"] = panel.id.uuidString
+            canvas.send(type, message)
+        }
+    }
+
+    private func sendIfVisible(_ projectID: UUID, _ type: String, _ payload: [String: Any]) {
+        if selectedProjectID == projectID { canvas.send(type, payload) }
+    }
+
+    // MARK: Panels
+
+    /// Changes the type a panel shows. A type already drawn from the current text appears at
+    /// once; only a type that is missing or out of date is sent to Claude.
+    func setKind(_ kind: DiagramKind, for panelID: UUID, of blockID: UUID, in projectID: UUID) {
+        guard let old = block(blockID, in: projectID)?.panels.first(where: { $0.id == panelID })?.kind, old != kind else { return }
+        store.updateBlock(blockID, in: projectID) { block in
+            guard let index = block.panels.firstIndex(where: { $0.id == panelID }) else { return }
+            block.panels[index].kind = kind
+        }
+        cancelIfUnused(DrawKey(block: blockID, kind: old), in: projectID)
+
+        let key = DrawKey(block: blockID, kind: kind)
+        let rendition = block(blockID, in: projectID)?.rendition(kind)
+        let status = statuses[key] ?? .idle
+        sendIfVisible(projectID, "setKind", [
+            "panel": panelID.uuidString, "kind": kind.rawValue,
+            "source": rendition?.source ?? "", "title": rendition?.title ?? "",
+        ])
+        var statusPayload: [String: Any] = ["panel": panelID.uuidString, "status": status.name]
+        if let message = status.message { statusPayload["error"] = message }
+        sendIfVisible(projectID, "setStatus", statusPayload)
+        if generations[key] == nil { generate(key, in: projectID) }
+    }
+
+    func addPanel(_ kind: DiagramKind, to blockID: UUID, in projectID: UUID) {
+        let panel = Panel(kind: kind)
+        store.updateBlock(blockID, in: projectID) { $0.panels.append(panel) }
+        guard let block = block(blockID, in: projectID) else { return }
+        sendIfVisible(projectID, "addPanel", ["id": blockID.uuidString, "panel": payload(for: panel, in: block)])
+        let key = DrawKey(block: blockID, kind: kind)
+        if generations[key] == nil { generate(key, in: projectID) }
+    }
+
+    private func removePanel(_ panelID: UUID, of blockID: UUID, in projectID: UUID) {
+        guard let block = block(blockID, in: projectID), block.panels.count > 1,
+              let kind = block.panels.first(where: { $0.id == panelID })?.kind
+        else { return }
+        store.updateBlock(blockID, in: projectID) { $0.panels.removeAll { $0.id == panelID } }
+        cancelIfUnused(DrawKey(block: blockID, kind: kind), in: projectID)
+        sendIfVisible(projectID, "removePanel", ["panel": panelID.uuidString])
+    }
+
+    // MARK: Menus
+
+    private func showKindMenu(at point: NSPoint, checked: DiagramKind?, choose: @escaping (DiagramKind) -> Void) {
+        let menu = NSMenu()
+        for kind in DiagramKind.allCases {
+            menu.addItem(ActionMenuItem(kind.name, symbol: kind.symbol, checked: kind == checked) { choose(kind) })
+            if kind == .auto { menu.addItem(.separator()) }
+        }
+        menu.popUp(positioning: nil, at: point, in: canvas.webView)
+    }
+
+    private func showPanelMenu(for panelID: UUID, of blockID: UUID, at point: NSPoint) {
+        guard let projectID = selectedProjectID, let block = block(blockID, in: projectID),
+              let kind = block.panels.first(where: { $0.id == panelID })?.kind
+        else { return }
+        let rendition = block.rendition(kind)
+        let hasDiagram = !(rendition?.source ?? "").isEmpty
+        let name = rendition?.title ?? ""
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        let redraw = ActionMenuItem("Redraw", symbol: "arrow.clockwise") { [weak self] in
+            self?.generate(DrawKey(block: blockID, kind: kind), in: projectID, force: true)
+        }
+        redraw.isEnabled = block.notes.count >= Self.minimumCharacters
+        menu.addItem(redraw)
+        menu.addItem(.separator())
+
+        let exports = [
+            ActionMenuItem("Copy as Image", symbol: "photo.on.rectangle") { [weak self] in
+                self?.export(panelID, named: name, as: .clipboardImage)
+            },
+            ActionMenuItem("Copy Mermaid Source", symbol: "doc.on.doc") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(rendition?.source ?? "", forType: .string)
+            },
+            ActionMenuItem("Export PNG\u{2026}", symbol: "square.and.arrow.up") { [weak self] in
+                self?.export(panelID, named: name, as: .png)
+            },
+            ActionMenuItem("Export SVG\u{2026}", symbol: "square.and.arrow.up") { [weak self] in
+                self?.export(panelID, named: name, as: .svg)
+            },
+        ]
+        exports.forEach { $0.isEnabled = hasDiagram; menu.addItem($0) }
+        menu.addItem(.separator())
+
+        let remove = ActionMenuItem("Remove Diagram", symbol: "minus.circle") { [weak self] in
+            self?.removePanel(panelID, of: blockID, in: projectID)
+        }
+        remove.isEnabled = block.panels.count > 1
+        menu.addItem(remove)
+        menu.popUp(positioning: nil, at: point, in: canvas.webView)
+    }
+
+    private func showBlockMenu(for blockID: UUID, at point: NSPoint) {
+        guard let projectID = selectedProjectID else { return }
+        let menu = NSMenu()
+        menu.addItem(ActionMenuItem("Delete Input", symbol: "trash") { [weak self] in
+            self?.deleteBlock(blockID, in: projectID)
+        })
+        menu.popUp(positioning: nil, at: point, in: canvas.webView)
+    }
+
+    private func deleteBlock(_ blockID: UUID, in projectID: UUID) {
+        cancelWork(for: blockID)
+        store.update(projectID) { $0.blocks.removeAll { $0.id == blockID } }
+        canvas.send("removeBlock", ["id": blockID.uuidString])
+    }
+
+    private func export(_ panelID: UUID, named name: String, as format: DiagramExporter.Format) {
+        Task {
+            guard let drawing = await canvas.call("return window.Delineate.exportSVG(id)", arguments: ["id": panelID.uuidString]) as? [String: Any] else { return }
+            await DiagramExporter.export(drawing, as: format, suggestedName: name.isEmpty ? "Diagram" : name)
+        }
+    }
+}
+
+/// The sample that greets a first launch, already drawn so nothing has to load.
+enum Welcome {
+    static let text = """
+    How Delineate works
+    - Write your thinking in this box
+      - steps, branches, loose ideas, anything
+      - Tab indents a line, Shift-Tab brings it back
+    - Pause for a moment
+      - Claude reads the notes
+      - and picks the diagram that fits
+    - Not what you meant?
+      - keep writing, it redraws
+      - or pick a type on the diagram itself
+    - Want a second view of the same notes? Press + beside the diagram
+    """
+
+    static var html: String {
+        text.split(separator: "\n").map { row -> String in
+            let indent = row.prefix { $0 == " " }.count / 2
+            var content = row.trimmingCharacters(in: .whitespaces)
+            let bulleted = content.hasPrefix("- ")
+            if bulleted { content.removeFirst(2) }
+            return "<p class=\"line\" data-level=\"\(indent)\" data-kind=\"\(bulleted ? "bullet" : "plain")\">\(content)</p>"
+        }.joined()
+    }
+
+    static let source = """
+    flowchart TD
+        Write(["Write your thinking"]):::accent --> Pause["Pause for a moment"]
+        Pause --> Read["Claude reads the notes"]
+        Read --> Pick["Picks the diagram that fits"]
+        Pick --> Right{"What you meant?"}
+        Right -->|"Yes"| More(["Add a second view with +"]):::success
+        Right -->|"Not quite"| Fix{"How to fix it?"}
+        Fix -->|"Keep writing"| Pause
+        Fix -->|"Pick a type"| Pick
+    """
+
+    static var block: Block {
+        Block(
+            x: 0, y: 0, html: html, text: text,
+            renditions: [DiagramKind.auto.rawValue: Rendition(
+                title: "How Delineate works", source: source, digest: Block.digest(text: text)
+            )]
+        )
+    }
+}

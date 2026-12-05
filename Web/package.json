@@ -1,0 +1,23 @@
+{
+  "name": "delineate-canvas",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Canvas and diagram renderer bundled into the Delineate Mac app",
+  "scripts": {
+    "build": "esbuild src/main.js --bundle --format=iife --minify --target=safari17 --outfile=../Delineate/Resources/canvas/bundle.js && cp src/index.html src/canvas.css ../Delineate/Resources/canvas/"
+  },
+  "dependencies": {
+    "@mermaid-js/layout-elk": "^1.0.2",
+    "mermaid": "^12.4.1",
+    "prosemirror-commands": "^1.7.2",
+    "prosemirror-history": "^1.5.3",
+    "prosemirror-inputrules": "^1.7.0",
+    "prosemirror-keymap": "^1.2.3",
+    "prosemirror-model": "^1.25.13",
+    "prosemirror-state": "^1.4.4",
+    "prosemirror-view": "^1.44.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
