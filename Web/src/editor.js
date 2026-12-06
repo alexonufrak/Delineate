@@ -309,7 +309,9 @@ export function createEditor(mount, { html, onChange, onFocus }) {
         adornments,
       ],
     }),
-    attributes: { class: 'editor', spellcheck: 'true' },
+    // An outline is notes, not prose. The system's autocorrect capitalises the first word of
+    // every line, and when it lands on Return it takes the caret away from the new line.
+    attributes: { class: 'editor', spellcheck: 'true', autocorrect: 'off', autocapitalize: 'off' },
     clipboardTextParser: (text) => pastedSlice(text),
     handlePaste(editorView, event) {
       // Always paste as an outline: plain text with its indentation and bullets kept.

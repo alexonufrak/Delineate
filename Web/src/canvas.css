@@ -15,6 +15,7 @@
   --glass-edge: rgba(255, 255, 255, 0.85);
   --glass-rim: rgba(0, 0, 0, 0.09);
   --glass-solid: rgba(255, 255, 255, 0.9);
+  --input: #fafafb;
   --ctl: rgba(255, 255, 255, 0.55);
   --ctl-hover: rgba(0, 0, 0, 0.07);
   --ctl-press: rgba(0, 0, 0, 0.13);
@@ -42,6 +43,7 @@
     --glass-edge: rgba(255, 255, 255, 0.16);
     --glass-rim: rgba(0, 0, 0, 0.4);
     --glass-solid: rgba(40, 40, 44, 0.9);
+    --input: #252527;
     --ctl: rgba(255, 255, 255, 0.075);
     --ctl-hover: rgba(255, 255, 255, 0.13);
     --ctl-press: rgba(255, 255, 255, 0.22);
@@ -104,8 +106,29 @@ body > [id^="mm"] {
   left: 0;
   top: 0;
   transform-origin: 0 0;
-  will-change: transform;
 }
+
+/* Keeping the canvas sharp. WebKit draws a layer once, at 100%, and stretches the picture to
+   whatever size the layer ends up on screen. The world is scaled, so if it, or anything inside
+   it, is a layer, every card and diagram goes soft at any zoom but 100%. At rest nothing in the
+   world may be a layer: no backdrop-filter, no will-change, and no running animation or
+   transition of opacity, transform, translate, scale, rotate or filter. Then WebKit paints the
+   world straight to the screen at its real size. While the canvas is moving the world is a layer
+   on purpose, so a pan or zoom is cheap; it goes back to being painted when the move ends.
+
+   Fades and small movements that happen under the pointer, or run for as long as a diagram is
+   being drawn, go through these properties instead. Animating one of them repaints the element
+   without making a layer. Short one-off motion (a diagram arriving, the stack opening) may use
+   transform and opacity: the canvas is soft only while it plays. */
+@property --fade { syntax: '<number>'; inherits: false; initial-value: 1; }
+@property --size { syntax: '<number>'; inherits: false; initial-value: 1; }
+@property --turn { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+@property --slide { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --drop { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --sweep { syntax: '<percentage>'; inherits: false; initial-value: 0%; }
+#viewport.moving #world,
+#viewport.moving .card,
+#viewport.moving .stack { will-change: transform; }
 
 /* Blocks */
 
@@ -146,18 +169,15 @@ body > [id^="mm"] {
 }
 .card-home.away { box-shadow: inset 0 0 0 1px var(--line); background: var(--chip); }
 
-/* The input is glass: whatever it passes over, the dot grid or a diagram it is following
-   across, shows through blurred, with a bright top edge. A web page can't use the system's
-   Liquid Glass, so this is matched to it by hand. */
+/* The input has the look of the glass in the window's shell, a bright top edge and a dark rim,
+   on a solid fill. It cannot blur what is behind it: that would make it a layer (see "Keeping
+   the canvas sharp"), and over the dot grid the blur showed nothing anyway. */
 .card {
   width: 340px;
   display: flex;
   flex-direction: column;
-  will-change: transform;
   transform-origin: 0 0;
-  background: var(--glass);
-  -webkit-backdrop-filter: blur(26px) saturate(190%);
-  backdrop-filter: blur(26px) saturate(190%);
+  background: var(--input);
   border: 0.5px solid var(--glass-rim);
   box-shadow: inset 0 1px 0 var(--glass-edge), inset 0 0 0 0.5px var(--glass-edge), var(--shadow);
 }
@@ -168,9 +188,8 @@ body > [id^="mm"] {
 .block.selected .card-home.floating .card { box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 3px var(--accent-soft), var(--shadow); }
 .block.selected .card-home.floating .card,
 .block.selected.dragging .card { box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 3px var(--accent-soft), var(--shadow-lift); }
-/* Away from home the input floats over its own diagrams, so its glass is nearly solid: the
-   text must stay readable whatever is drawn underneath. */
-.card-home.away .card { overflow: hidden; background: var(--glass-solid); }
+/* Away from home the input floats over its own diagrams and scrolls if it is taller than the view. */
+.card-home.away .card { overflow: hidden; }
 .card-home.away .editor-mount { overflow-y: auto; min-height: 0; }
 
 
@@ -205,11 +224,12 @@ button {
   background: none;
   padding: 0;
   cursor: pointer;
-  transition: scale 0.18s cubic-bezier(0.3, 1.4, 0.5, 1);
+  scale: var(--size);
+  transition: --size 0.18s cubic-bezier(0.3, 1.4, 0.5, 1);
 }
 /* Every button gives a little under the pointer. */
-button:active { scale: 0.9; transition-duration: 0.06s; }
-.mock-veil:active { scale: 1; }
+button:active { --size: 0.9; transition-duration: 0.06s; }
+.mock-veil:active { --size: 1; }
 
 
 
@@ -247,8 +267,10 @@ button:active { scale: 0.9; transition-duration: 0.06s; }
 }
 .editor .line[data-kind="bullet"],
 .editor .line[data-kind="number"] { padding-left: calc(var(--indent) + 20px); }
-.editor .line[data-kind="bullet"]::before,
-.editor .line[data-kind="number"]::before {
+/* Every line has a marker, and on a plain line it is an empty character. WebKit does not draw
+   the caret on an empty line that holds nothing but its line break, so no line is left bare. */
+.editor .line::before {
+  content: "\200B";
   position: absolute;
   left: var(--indent);
   width: 14px;
@@ -302,9 +324,10 @@ button:active { scale: 0.9; transition-duration: 0.06s; }
   border-radius: 50%;
   border: 1.6px solid var(--accent-soft);
   border-top-color: var(--accent);
+  rotate: var(--turn);
   animation: spin 0.8s linear infinite;
 }
-@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes spin { to { --turn: 360deg; } }
 
 /* Diagrams: one or more per input, in a row beside the card */
 
@@ -335,7 +358,7 @@ button:active { scale: 0.9; transition-duration: 0.06s; }
   margin-right: 16px;
 }
 .stack:empty { display: none; }
-.stack { transform-origin: 0 0; will-change: transform; }
+.stack { transform-origin: 0 0; }
 .stack.away { position: relative; z-index: 2; }
 .pill-title {
   display: none;
@@ -477,15 +500,16 @@ button:active { scale: 0.9; transition-duration: 0.06s; }
   font-size: 12px;
   font-weight: 500;
   color: #fff;
-  background: rgba(20, 20, 22, 0.72);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
-  opacity: 0;
-  transform: translateY(4px);
-  transition: opacity 0.18s ease, transform 0.18s ease;
+  background: rgba(20, 20, 22, 0.82);
+  --fade: 0;
+  --drop: 4px;
+  opacity: var(--fade);
+  translate: 0 var(--drop);
+  transition: --fade 0.18s ease, --drop 0.18s ease;
 }
-.mock-veil:hover span { opacity: 1; transform: none; }
-.panel.working .mock { opacity: 0.55; transition: opacity 0.3s ease; }
+.mock-veil:hover span { --fade: 1; --drop: 0px; }
+.mock { opacity: var(--fade); }
+.panel.working .mock { --fade: 0.55; transition: --fade 0.3s ease; }
 
 .diagram.blank {
   background: transparent;
@@ -510,15 +534,16 @@ button:active { scale: 0.9; transition-duration: 0.06s; }
   width: 40%;
   background: linear-gradient(90deg, transparent, var(--accent), transparent);
   opacity: 0;
-  transform: translateX(-100%);
+  --sweep: -100%;
+  translate: var(--sweep) 0;
 }
 .panel.working .diagram::before {
   opacity: 0.9;
   animation: sweep 1.25s ease-in-out infinite;
 }
 @keyframes sweep {
-  from { transform: translateX(-100%); }
-  to { transform: translateX(260%); }
+  from { --sweep: -100%; }
+  to { --sweep: 260%; }
 }
 
 /* Beside the last diagram: add another one from the same text, or stack and open them all */
@@ -572,14 +597,12 @@ button:active { scale: 0.9; transition-duration: 0.06s; }
 }
 @media (prefers-reduced-motion: reduce) { .halo { display: none; } }
 
-/* Controls on a card. They are glass: one capsule per card holds its actions, the type chip is
-   a capsule of its own, and the two round buttons beside the last diagram float over the
-   canvas. They are always there, quiet until the card has the pointer, with a target larger
-   than the mark and a short label after a moment's hover. */
+/* Controls on a card. They are capsules with the edge of glass: one per card holds its actions,
+   the type chip is a capsule of its own, and the two round buttons beside the last diagram float
+   over the canvas. They are always there, quiet until the card has the pointer, with a target
+   larger than the mark and a short label after a moment's hover. */
 .actions, .kind, .add-panel, .stack-all {
   background: var(--ctl);
-  -webkit-backdrop-filter: blur(18px) saturate(185%);
-  backdrop-filter: blur(18px) saturate(185%);
   border: 0.5px solid var(--glass-rim);
   box-shadow: inset 0 1px 0 var(--glass-edge), inset 0 -0.5px 0 rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.07);
 }
@@ -591,14 +614,15 @@ button:active { scale: 0.9; transition-duration: 0.06s; }
   height: 30px;
   padding: 0 2px;
   border-radius: 15px;
-  opacity: 0.58;
-  transition: opacity 0.18s ease;
+  --fade: 0.58;
+  opacity: var(--fade);
+  transition: --fade 0.18s ease;
 }
 .card:hover .actions,
 .diagram:hover .actions,
 .block.selected .card .actions,
 .actions:focus-within,
-.panel.locked .actions { opacity: 1; }
+.panel.locked .actions { --fade: 1; }
 .actions button {
   position: relative;
   width: 26px;
@@ -607,7 +631,7 @@ button:active { scale: 0.9; transition-duration: 0.06s; }
   display: grid;
   place-items: center;
   color: var(--ink-2);
-  transition: background 0.15s ease, color 0.15s ease, scale 0.18s cubic-bezier(0.3, 1.4, 0.5, 1);
+  transition: background 0.15s ease, color 0.15s ease, --size 0.18s cubic-bezier(0.3, 1.4, 0.5, 1);
 }
 /* The target reaches past the mark, up to its neighbours and the capsule's edge. */
 .actions button::before { content: ''; position: absolute; inset: -6px -1px; }
@@ -631,12 +655,12 @@ button:active { scale: 0.9; transition-duration: 0.06s; }
   font-weight: 500;
   color: var(--ink-2);
   white-space: nowrap;
-  transition: background 0.15s ease, color 0.15s ease, scale 0.18s cubic-bezier(0.3, 1.4, 0.5, 1);
+  transition: background 0.15s ease, color 0.15s ease, --size 0.18s cubic-bezier(0.3, 1.4, 0.5, 1);
 }
 .kind:hover { color: var(--ink); background: linear-gradient(var(--ctl-hover), var(--ctl-hover)), var(--ctl); }
-.kind:active { scale: 0.96; }
-.kind svg { opacity: 0.6; transition: translate 0.2s cubic-bezier(0.3, 1.4, 0.5, 1), opacity 0.15s ease; }
-.kind:hover svg { opacity: 1; translate: 0 1.5px; }
+.kind:active { --size: 0.96; }
+.kind svg { --fade: 0.6; opacity: var(--fade); translate: 0 var(--drop); transition: --drop 0.2s cubic-bezier(0.3, 1.4, 0.5, 1), --fade 0.15s ease; }
+.kind:hover svg { --fade: 1; --drop: 1.5px; }
 
 .add-panel,
 .stack-all {
@@ -648,23 +672,24 @@ button:active { scale: 0.9; transition-duration: 0.06s; }
   display: grid;
   place-items: center;
   color: var(--ink-2);
-  opacity: 0.5;
-  transition: opacity 0.18s ease, color 0.15s ease, scale 0.18s cubic-bezier(0.3, 1.4, 0.5, 1), box-shadow 0.18s ease;
+  --fade: 0.5;
+  opacity: var(--fade);
+  transition: --fade 0.18s ease, color 0.15s ease, --size 0.18s cubic-bezier(0.3, 1.4, 0.5, 1), box-shadow 0.18s ease;
 }
 .block:hover .add-panel,
 .block.selected .add-panel,
 .block:hover .stack-all,
 .block.selected .stack-all,
 .add-panel:focus-visible,
-.stack-all:focus-visible { opacity: 1; }
+.stack-all:focus-visible { --fade: 1; }
 .add-panel:hover,
 .stack-all:hover {
   color: var(--accent);
-  scale: 1.08;
+  --size: 1.08;
   box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 3px var(--accent-soft), var(--shadow);
 }
 .add-panel:active,
-.stack-all:active { scale: 0.92; }
+.stack-all:active { --size: 0.92; }
 
 button:focus { outline: none; }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -685,19 +710,19 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   white-space: nowrap;
   color: #fff;
   background: var(--tip);
-  -webkit-backdrop-filter: blur(14px) saturate(180%);
-  backdrop-filter: blur(14px) saturate(180%);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
   pointer-events: none;
-  opacity: 0;
-  translate: 0 -3px;
-  transition: opacity 0.12s ease, translate 0.12s ease;
+  --fade: 0;
+  --drop: -3px;
+  opacity: var(--fade);
+  translate: 0 var(--drop);
+  transition: --fade 0.12s ease, --drop 0.12s ease, --slide 0.12s ease;
 }
-[data-tip]:hover::after { opacity: 1; translate: 0 0; transition: opacity 0.16s ease 0.45s, translate 0.2s cubic-bezier(0.3, 1.4, 0.5, 1) 0.45s; }
-[data-tip]:active::after { opacity: 0; transition: none; }
-.tools [data-tip]::after { top: 50%; right: auto; left: calc(100% + 10px); translate: -3px -50%; }
-.tools [data-tip]:hover::after { translate: 0 -50%; }
+[data-tip]:hover::after { --fade: 1; --drop: 0px; transition: --fade 0.16s ease 0.45s, --drop 0.2s cubic-bezier(0.3, 1.4, 0.5, 1) 0.45s, --slide 0.2s cubic-bezier(0.3, 1.4, 0.5, 1) 0.45s; }
+[data-tip]:active::after { --fade: 0; transition: none; }
+.tools [data-tip]::after { top: 50%; right: auto; left: calc(100% + 10px); --slide: -3px; translate: var(--slide) -50%; }
+.tools [data-tip]:hover::after { --slide: 0px; }
 .block.dragging [data-tip]::after { display: none; }
 @media (prefers-reduced-motion: reduce) {
-  [data-tip]::after, .kind svg { transition: opacity 0.12s ease; translate: none; }
+  [data-tip]::after, .kind svg { transition: --fade 0.12s ease; translate: none; }
 }

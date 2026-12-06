@@ -1144,9 +1144,27 @@ function applyView({ animate = false, ms = 320 } = {}) {
   viewport.style.backgroundPosition = `${view.x}px ${view.y}px`;
   // On an animated zoom the following inputs ease along with the canvas instead of snapping.
   blocks.forEach((block) => updateFollow(block, { animate }));
+  // Moving, the world is a layer the compositor can slide. See "Keeping the canvas sharp" in canvas.css.
+  viewport.classList.add('moving');
   clearTimeout(viewTimer);
   const framed = autoFraming;
-  viewTimer = setTimeout(() => post({ type: 'view', x: view.x - LEFT_INSET, y: view.y, k: view.k, auto: framed }), 140);
+  viewTimer = setTimeout(() => {
+    rest();
+    post({ type: 'view', x: view.x - LEFT_INSET, y: view.y, k: view.k, auto: framed });
+  }, animate ? ms + 80 : 140);
+}
+
+// The canvas has stopped. It goes back to being painted straight to the screen, on whole
+// pixels, so text and hairlines are as sharp as the display allows at this zoom.
+function rest() {
+  const snap = (value) => Math.round(value * devicePixelRatio) / devicePixelRatio;
+  view.x = snap(view.x);
+  view.y = snap(view.y);
+  world.style.transition = '';
+  viewport.style.transition = '';
+  world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.k})`;
+  viewport.style.backgroundPosition = `${view.x}px ${view.y}px`;
+  viewport.classList.remove('moving');
 }
 
 function zoomAt(clientX, clientY, nextK, options) {
@@ -1456,6 +1474,45 @@ window.Delineate = {
   },
   // Whether the canvas has held still since the lens was asked for.
   waveHolds() { return performance.now() < lensUntil; },
+  // Test hook: put the caret at the end of an input, press Return as the keyboard does, and
+  // report where the caret ended up and whether that spot can be seen.
+  async pressReturn(id, times = 1) {
+    const block = blocks.get(id);
+    if (!block) return null;
+    const pm = block.editor.view;
+    pm.focus();
+    const end = pm.state.doc.content.size - 1;
+    pm.dispatch(pm.state.tr.setSelection(pm.state.selection.constructor.near(pm.state.doc.resolve(end))));
+    const before = pm.state.doc.childCount;
+    for (let i = 0; i < times; i += 1) {
+      pm.dom.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    }
+    const selection = window.getSelection();
+    const anchor = selection.anchorNode;
+    const lineEl = anchor?.nodeType === 1 ? anchor.closest('.line') : anchor?.parentElement?.closest('.line');
+    const rect = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round); };
+    const caret = pm.coordsAtPos(pm.state.selection.head);
+    const clip = block.card.getBoundingClientRect();
+    return {
+      before, after: pm.state.doc.childCount,
+      focused: document.activeElement === pm.dom,
+      head: pm.state.selection.head, size: pm.state.doc.content.size,
+      anchor: anchor ? `${anchor.nodeName}@${selection.anchorOffset}` : null,
+      anchorInLastLine: lineEl === pm.dom.lastElementChild,
+      lineHTML: lineEl?.outerHTML ?? null,
+      line: lineEl ? rect(lineEl) : null,
+      caret: [caret.left, caret.top, caret.bottom].map(Math.round),
+      card: rect(block.card), mount: rect(block.card.querySelector('.editor-mount')),
+      scroll: [block.card.querySelector('.editor-mount').scrollTop, block.card.querySelector('.editor-mount').scrollHeight, block.card.querySelector('.editor-mount').clientHeight],
+      away: block.home.classList.contains('away'),
+      // Lines with nothing in front of them: WebKit draws no caret on those when they are empty.
+      bare: Array.from(pm.dom.children).filter((el) => ['none', 'normal', '""'].includes(getComputedStyle(el, '::before').content)).length,
+      autocorrect: pm.dom.getAttribute('autocorrect'),
+      seen: caret.top >= clip.top - 1 && caret.bottom <= clip.bottom + 1 && caret.bottom <= window.innerHeight && caret.top >= TOP_INSET,
+      zoom: view.k,
+    };
+  },
   // Test hook: every control in the canvas with the pointer its style gives it.
   cursorAudit() {
     const want = { button: 'pointer', '.editor': 'text', '.card-head': 'grab', '.panel:not(.collapsed) .diagram': 'grab', '.panel.collapsed .diagram': 'pointer', '.mock:not(.live) .mock-veil': 'pointer' };
@@ -1476,6 +1533,31 @@ window.Delineate = {
     if (!el) return false;
     el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }));
     return true;
+  },
+  // Test hook: everything inside the world that WebKit would give a layer of its own right now.
+  // At rest the list must be empty, or the whole canvas is drawn at 100% and stretched (see
+  // "Keeping the canvas sharp" in canvas.css).
+  layerAudit() {
+    const name = (el, pseudo) => `${el.tagName.toLowerCase()}.${String(el.className.baseVal ?? el.className).trim().replace(/\s+/g, '.')}${pseudo || ''}`;
+    const layered = [];
+    if (viewport.classList.contains('moving')) layered.push('the canvas is still moving');
+    for (const el of [world, ...world.querySelectorAll('*')]) {
+      for (const pseudo of [null, '::before', '::after']) {
+        const style = getComputedStyle(el, pseudo);
+        if (pseudo && ['none', 'normal'].includes(style.content)) continue;
+        const backdrop = style.backdropFilter || style.webkitBackdropFilter;
+        if (backdrop && backdrop !== 'none') layered.push(`${name(el, pseudo)}: backdrop-filter`);
+        if (style.willChange !== 'auto') layered.push(`${name(el, pseudo)}: will-change ${style.willChange}`);
+      }
+    }
+    const fast = ['opacity', 'transform', 'translate', 'scale', 'rotate', 'filter', 'backdropFilter'];
+    for (const animation of document.getAnimations()) {
+      const target = animation.effect?.target;
+      if (!target || !world.contains(target) || animation.playState !== 'running') continue;
+      const moved = fast.filter((property) => animation.effect.getKeyframes().some((frame) => property in frame));
+      if (moved.length) layered.push(`${name(target, animation.effect.pseudoElement)}: animating ${moved.join(', ')}`);
+    }
+    return layered;
   },
   // Test hook: the card frame the completion wave would use for a panel.
   cardFrame(id) {
@@ -1561,6 +1643,10 @@ window.Delineate = {
     };
   },
 };
+
+// The lens is a still picture laid over the canvas, so typing under it would not show. A key
+// press drops it, the way a move does.
+document.addEventListener('keydown', canvasMoved, true);
 
 // Only the text editors get the system context menu.
 document.addEventListener('contextmenu', (event) => {

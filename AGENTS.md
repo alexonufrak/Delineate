@@ -62,24 +62,57 @@ The bar is "someone clearly cared", not "it has animations".
   `TOP_INSET`.
 - A SwiftUI shader cannot reach inside the web view. Effects that distort the canvas run on a
   snapshot of it laid exactly on top, opaque only where the effect is (see the completion wave).
-- A web page cannot use the system's glass. The input card and the round canvas buttons use a
-  matched material in CSS (`--glass`, a blurred saturated backdrop, a bright top edge). Diagrams
-  stay solid so their content is legible.
+- A web page cannot use the system's glass, and nothing on the canvas may blur what is behind
+  it (see "Keeping the canvas sharp"). The input card and the canvas controls take the edge of
+  glass, a bright top edge and a dark rim, on a solid or tinted fill. Diagrams stay solid so
+  their content is legible.
+
+### Keeping the canvas sharp
+
+WebKit draws a layer once, at 100%, and stretches that picture to its size on screen. The world
+is scaled, so one layered element anywhere inside it makes WebKit layer the whole world, and
+every card and diagram goes soft at any zoom but 100%. It is most visible on a non-Retina display.
+
+- At rest nothing inside `#world` may be a layer: no `backdrop-filter`, no `will-change`, and no
+  running animation or transition of `opacity`, `transform`, `translate`, `scale`, `rotate` or
+  `filter`.
+- Hover fades, button presses and anything that runs while a diagram is being drawn animate the
+  registered properties in `canvas.css` (`--fade`, `--size`, `--turn`, `--slide`, `--drop`,
+  `--sweep`) and feed them into `opacity`, `scale` and so on. That repaints without a layer.
+- Short one-off motion (a diagram arriving, the stack opening, the completion halo) may use
+  transform and opacity; the canvas is soft only while it plays.
+- While the view moves, `#viewport.moving` makes the world a layer on purpose so a pan is
+  cheap. `rest()` takes it off and puts the view on whole pixels.
+- A mockup's own page can still force a layer (an animation or a scrolling region inside it).
+  That softens the canvas while it lasts and cannot be prevented from outside the frame.
+- `takeSnapshot` redraws the page and always looks sharp. Check sharpness with a capture of
+  the real screen, and `window.Delineate.layerAudit()` for anything layered at rest.
 
 ### Controls on a card
 
-Every control on a card is glass and follows the same rules (`canvas.css`, "Controls on a card"):
+Every control on a card follows the same rules (`canvas.css`, "Controls on a card"):
 
 - A card's actions share one capsule (`.actions`); the type chip is a capsule of its own; the
-  add and stack-all buttons are round glass floating beside the last diagram. Do not add a
+  add and stack-all buttons are round and float beside the last diagram. Do not add a
   loose icon button to a card, put it in the capsule.
 - Controls are always visible, quiet at rest and full once the card has the pointer, is
   selected, or holds keyboard focus. Nothing is hidden until hover.
 - The target is larger than the mark, and keyboard focus draws a ring (`:focus-visible`).
 - Each has a short label (`data-tip`, set with `tip()`) that appears after a moment's hover,
   and a full description in `aria-label`. Do not use `title`.
-- An input that has floated away from its place uses nearly solid glass, so its text stays
-  readable over whatever is drawn underneath.
+- An input that has floated away from its place is solid, so its text stays readable over
+  whatever is drawn underneath.
+
+## The outline editor
+
+Every line in an input carries a `::before` marker; on a plain line it is a zero-width space.
+WebKit does not draw the caret on an empty line that holds nothing but its line break, so a
+line style must never remove the marker. The editor also turns the system's autocorrect and
+autocapitalise off: they rewrite the first word of each line, and a correction that lands on
+Return takes the caret off the new line. Spell checking stays on.
+
+A snapshot of the web view never shows the caret, and the caret is only drawn while the window
+is key. To check it, capture the screen with the test copy in front.
 
 ## Cursors
 

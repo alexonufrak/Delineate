@@ -12,6 +12,9 @@ import WebKit
 ///   DELINEATE_MOTION           "tuck:260" or "open:260": capture the stack animation part-way through
 ///   DELINEATE_APPEARANCE       "dark" or "light"
 ///   DELINEATE_SCRIPT           run the scripted editing scenario and write its checks to this path
+///   DELINEATE_JS               run this script in the canvas before the snapshot; what it returns is the report's "js"
+///   DELINEATE_RETURN           press Return this many times at the end of the first input and report the caret
+///   DELINEATE_SHOW             "x,y,width,height": show the window there above other apps, without taking the keyboard
 ///   DELINEATE_QUIT             quit after the snapshot
 enum DebugHooks {
     static func canvasDidLoad(_ model: AppModel) {
@@ -33,6 +36,14 @@ enum DebugHooks {
         }
         guard let path = environment["DELINEATE_SNAPSHOT"], !path.isEmpty else { return }
         let delay = Double(environment["DELINEATE_SNAPSHOT_AFTER"] ?? "") ?? 4
+        // "x,y,width,height": put the window there, above other apps, without taking the keyboard,
+        // so the real screen can be captured while someone is working in another window.
+        if let frame = environment["DELINEATE_SHOW"]?.split(separator: ",").compactMap({ Double($0) }), frame.count == 4,
+           let window = model.canvas.webView.window {
+            window.level = .floating
+            window.setFrame(NSRect(x: frame[0], y: frame[1], width: frame[2], height: frame[3]), display: true)
+            window.orderFrontRegardless()
+        }
         Task {
             try? await Task.sleep(for: .seconds(delay))
             if environment["DELINEATE_DEMO_HTML"] != nil || environment["DELINEATE_FIT"] != nil { model.zoom("fit") }
@@ -75,6 +86,16 @@ enum DebugHooks {
                 }
                 try? await Task.sleep(for: .milliseconds(wait))
             }
+            var scriptResult: Any = ""
+            if let script = environment["DELINEATE_JS"], !script.isEmpty {
+                scriptResult = await model.canvas.call(script) ?? ""
+            }
+            var returnProbe: Any = [:]
+            if let times = Int(environment["DELINEATE_RETURN"] ?? ""), let first = model.selectedProject?.blocks.first {
+                returnProbe = await model.canvas.call("return await window.Delineate.pressReturn(id, times)",
+                                                      arguments: ["id": first.id.uuidString, "times": times]) ?? [:]
+                try? await Task.sleep(for: .milliseconds(120))
+            }
             var sidebarAt: [String: Double] = [:]
             if environment["DELINEATE_SIDEBAR_TEST"] != nil {
                 // Drive the sidebar width the way its resize handle does, and see what the canvas is told.
@@ -100,6 +121,8 @@ enum DebugHooks {
             let report: [String: Any] = [
                 "canvas": await model.canvas.call("return window.Delineate.debugState()") ?? [:],
                 "notice": model.notice ?? "",
+                "return": returnProbe,
+                "js": scriptResult,
                 "webview": NSStringFromRect(model.canvas.webView.convert(model.canvas.webView.bounds, to: nil)),
                 "window": NSStringFromRect(model.canvas.webView.window?.frame ?? .zero),
                 "sidebarInset": model.sidebarInset,
@@ -526,6 +549,25 @@ enum DebugHooks {
               (audit["wrong"] as? [String])?.isEmpty == true && (audit["seen"] as? Int ?? 0) > 8
                 && told == ["text", "pointer", "grab", "default"],
               "\(audit["seen"] ?? 0) controls, wrong: \(audit["wrong"] ?? "?"); app was told \(told)")
+
+        // 17. Return in an input: a new line appears, the caret is on it and in view, and no
+        // line is left without the marker that makes WebKit draw the caret on an empty line.
+        if let input = model.selectedProject?.blocks.first {
+            let typed = await model.canvas.call("return await window.Delineate.pressReturn(id, 3)",
+                                                arguments: ["id": input.id.uuidString]) as? [String: Any] ?? [:]
+            let grew = (typed["after"] as? Int ?? 0) > (typed["before"] as? Int ?? 0)
+            check("Return starts a new line with the caret on it",
+                  grew && typed["focused"] as? Bool == true && typed["anchorInLastLine"] as? Bool == true
+                      && typed["seen"] as? Bool == true && typed["bare"] as? Int == 0 && typed["autocorrect"] as? String == "off",
+                  "lines \(typed["before"] ?? "?") to \(typed["after"] ?? "?"), bare \(typed["bare"] ?? "?"), autocorrect \(typed["autocorrect"] ?? "?"), seen \(typed["seen"] ?? "?")")
+        }
+
+        // Sharpness: once things settle, nothing inside the world is a layer, at any zoom.
+        // The wait outlasts one-off motion (the completion halo plays for about two seconds).
+        model.zoom("in")
+        try? await Task.sleep(for: .milliseconds(2800))
+        let layered = await model.canvas.call("return window.Delineate.layerAudit()") as? [String] ?? ["no answer"]
+        check("Nothing on the canvas is layered at rest", layered.isEmpty, layered.prefix(4).joined(separator: "; "))
 
         // 9. Export.
         if let drawing = await model.canvas.call("return window.Delineate.exportSVG(id)", arguments: ["id": panel.uuidString]) as? [String: Any] {
