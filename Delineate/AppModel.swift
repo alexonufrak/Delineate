@@ -39,9 +39,18 @@ final class AppModel {
         didSet {
             guard selectedProjectID != oldValue else { return }
             settings.lastProjectID = selectedProjectID?.uuidString
+            showingSettings = false
             loadCanvas()
         }
     }
+
+    /// The wave crossing the canvas right now, if any.
+    private(set) var wave: CompletionWave?
+
+    /// Settings take over the main area of the window while this is on.
+    var showingSettings = false
+    /// The pointer the canvas page wants under the mouse, as a CSS cursor name.
+    private(set) var canvasPointer = "default"
 
     /// Current canvas zoom, shown in the zoom control.
     private(set) var zoom = 1.0
@@ -51,8 +60,6 @@ final class AppModel {
     /// How many times Claude has been asked for a diagram since launch.
     @ObservationIgnored private(set) var requestCount = 0
 
-    /// How long to wait after the last keystroke before redrawing.
-    static let typingPause = Duration.milliseconds(650)
     /// Notes shorter than this aren't worth a diagram yet.
     static let minimumCharacters = 6
 
@@ -202,6 +209,12 @@ final class AppModel {
             loadCanvas()
             DebugHooks.canvasDidLoad(self)
 
+        case "cursor":
+            canvasPointer = message["cursor"] as? String ?? "default"
+
+        case "waveMoved":
+            endWave()
+
         case "view":
             guard let projectID = selectedProjectID,
                   let x = message["x"] as? Double, let y = message["y"] as? Double, let k = message["k"] as? Double
@@ -237,7 +250,8 @@ final class AppModel {
                   let panel = block(blockID, in: projectID)?.panels.first(where: { $0.id == panelID }), !panel.isLocked
             else { return }
             let kind = panel.kind
-            diagramRendered(DrawKey(block: blockID, kind: kind), ok: message["ok"] as? Bool ?? false, error: message["error"] as? String)
+            diagramRendered(DrawKey(block: blockID, kind: kind), ok: message["ok"] as? Bool ?? false,
+                            error: message["error"] as? String, panel: message["panel"] as? String)
 
         case "retry":
             guard let projectID = selectedProjectID, let blockID, let panelID,
@@ -311,7 +325,7 @@ final class AppModel {
         }
 
         debounces[blockID] = Task { [weak self] in
-            try? await Task.sleep(for: Self.typingPause)
+            try? await Task.sleep(for: self?.settings.typingPause ?? .milliseconds(650))
             guard !Task.isCancelled, let self else { return }
             // One run per distinct type shown beside this input.
             // One run per distinct type shown beside this input. Locked diagrams sit it out.
@@ -402,7 +416,7 @@ final class AppModel {
         }
     }
 
-    private func diagramRendered(_ key: DrawKey, ok: Bool, error: String?) {
+    private func diagramRendered(_ key: DrawKey, ok: Bool, error: String?, panel: String? = nil) {
         guard let pending = awaitingRender.removeValue(forKey: key) else {
             // A stored diagram failed to draw while opening a project.
             if !ok, let projectID = selectedProjectID, generations[key] == nil {
@@ -411,7 +425,11 @@ final class AppModel {
             return
         }
         if ok {
+            // Worth marking: something appeared that wasn't there before, or a long build ended.
+            // An ordinary redraw while typing passes quietly.
+            let firstDrawing = block(key.block, in: pending.projectID)?.rendition(key.kind)?.source.isEmpty ?? true
             commit(pending, for: key)
+            if let panel, firstDrawing || key.kind.isMockup { sendWave(onPanel: panel) }
             return
         }
         if !pending.isRepair {
@@ -426,6 +444,29 @@ final class AppModel {
         send(to: key, in: pending.projectID, "setDiagram", ["source": lastGood?.source ?? "", "title": lastGood?.title ?? ""])
         setStatus(.error(error ?? "Claude wrote a diagram that couldn't be drawn."), for: key, in: pending.projectID)
     }
+
+    /// Plays the completion wave on one diagram's card. The edge glow is the card's own, drawn
+    /// by the canvas page. The lens that sweeps the card runs here on a snapshot of the canvas
+    /// laid exactly over it, because a shader can't reach inside a web view; so the canvas
+    /// says where the card is at this moment, and the lens is dropped the instant the canvas
+    /// moves (`endWave`) rather than being left behind on screen.
+    func sendWave(onPanel panelID: String) {
+        guard settings.completionWave, !Motion.reduced, wave == nil, !showingSettings else { return }
+        Task {
+            let frame = await canvas.call("return window.Delineate.beginWave(id)", arguments: ["id": panelID])
+            guard let card = CompletionWave.Card(frame),
+                  let image = try? await canvas.webView.takeSnapshot(configuration: nil),
+                  await canvas.call("return window.Delineate.waveHolds()") as? Bool == true
+            else { return }
+            let wave = CompletionWave(image: image, card: card, started: .now)
+            self.wave = wave
+            try? await Task.sleep(for: .seconds(CompletionWave.duration))
+            if self.wave?.id == wave.id { self.wave = nil }
+        }
+    }
+
+    /// The canvas moved under the lens, so its snapshot no longer matches what is beneath it.
+    private func endWave() { wave = nil }
 
     private func commit(_ pending: PendingDiagram, for key: DrawKey) {
         store.updateBlock(key.block, in: pending.projectID) { block in

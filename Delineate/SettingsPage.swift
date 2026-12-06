@@ -1,0 +1,232 @@
+import SwiftUI
+
+/// Settings live in the main window: they take over the canvas area, with the canvas blurred
+/// behind them, and leave again with Done, Escape, the gear, or by picking a project.
+struct SettingsPage: View {
+    @Environment(AppModel.self) private var model
+    @State private var located: String?
+    @State private var checked = false
+
+    var body: some View {
+        @Bindable var settings = model.settings
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 30) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Settings")
+                        .font(.system(size: 30, weight: .bold))
+                    Text("How Delineate draws, looks and finds Claude Code.")
+                        .foregroundStyle(.secondary)
+                }
+
+                SettingsSection("Drawing", detail: "Claude reads your notes and draws from them.") {
+                    SettingsRow("Model") {
+                        ChoiceTiles(selection: $settings.model, choices: [
+                            .init(id: "claude-opus-5-5", title: "Opus 5.5", caption: "Most capable", symbol: "sparkles"),
+                            .init(id: "claude-sonnet-5-5", title: "Sonnet 5.5", caption: "Balanced", symbol: "circle.hexagongrid"),
+                            .init(id: "claude-haiku-5-5", title: "Haiku 5.5", caption: "Fastest", symbol: "bolt"),
+                        ])
+                    }
+                    SettingsRow("Effort") {
+                        ChoiceTiles(selection: $settings.effort, choices: [
+                            .init(id: "low", title: "Fast", caption: "Redraws soonest", symbol: "hare"),
+                            .init(id: "medium", title: "Balanced", caption: "A little more thought", symbol: "dial.medium"),
+                            .init(id: "high", title: "Thorough", caption: "Best for dense notes", symbol: "tortoise"),
+                        ])
+                    }
+                    SettingsRow("Redraw after") {
+                        ChoiceTiles(selection: $settings.pace, choices: [
+                            .init(id: "quick", title: "Quick", caption: "A short pause", symbol: "forward"),
+                            .init(id: "normal", title: "Normal", caption: "A beat after typing", symbol: "play"),
+                            .init(id: "relaxed", title: "Relaxed", caption: "When you stop to think", symbol: "pause"),
+                        ])
+                    }
+                }
+
+                SettingsSection("Appearance") {
+                    SettingsRow("Theme") {
+                        ChoiceTiles(selection: $settings.appearance, choices: [
+                            .init(id: "system", title: "System", caption: "Follows your Mac", symbol: "circle.lefthalf.filled"),
+                            .init(id: "light", title: "Light", caption: "Always light", symbol: "sun.max"),
+                            .init(id: "dark", title: "Dark", caption: "Always dark", symbol: "moon"),
+                        ])
+                    }
+                }
+
+                SettingsSection("Motion") {
+                    Toggle(isOn: $settings.completionWave) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Completion wave").fontWeight(.medium)
+                            Text("A wave of colour sweeps over a diagram when its first drawing or a prototype is finished.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .toggleStyle(.switch)
+                    .pointerStyle(.link)
+                }
+
+                SettingsSection("Claude Code", detail: "Delineate draws through the Claude Code app on this Mac.") {
+                    HStack(spacing: 10) {
+                        Image(systemName: located != nil ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .font(.title3)
+                            .foregroundStyle(located != nil ? .green : .orange)
+                            .contentTransition(.symbolEffect(.replace))
+                            .symbolEffect(.bounce, value: located)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(located != nil ? "Connected" : (checked ? "Not found" : "Looking\u{2026}"))
+                                .fontWeight(.medium)
+                            Text(located ?? "Install Claude Code, or enter where \u{201C}claude\u{201D} lives below.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .animation(Motion.settle, value: located)
+
+                    SettingsRow("Location") {
+                        TextField("Found automatically", text: $settings.claudePath)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                }
+            }
+            .frame(maxWidth: 620, alignment: .leading)
+            .padding(.horizontal, 40)
+            .padding(.top, 84)
+            .padding(.bottom, 48)
+            .frame(maxWidth: .infinity)
+        }
+        // The canvas stays where it was, blurred, so Settings reads as a layer over your work
+        // and not as a different place.
+        .background(.regularMaterial)
+        .ignoresSafeArea(edges: .top)
+        .onExitCommand { model.showingSettings = false }
+        .task(id: settings.claudePath) {
+            let override = settings.claudePath
+            located = await Task.detached { ClaudeRunner.locate(override: override)?.path }.value
+            checked = true
+        }
+    }
+}
+
+private struct SettingsSection<Content: View>: View {
+    let title: String
+    let detail: String?
+    @ViewBuilder let content: Content
+
+    init(_ title: String, detail: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.detail = detail
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.title3.weight(.semibold))
+                if let detail {
+                    Text(detail).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            VStack(alignment: .leading, spacing: 16) { content }
+                .padding(18)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .glassEffect(.regular, in: .rect(cornerRadius: 20))
+        }
+    }
+}
+
+private struct SettingsRow<Content: View>: View {
+    let label: String
+    @ViewBuilder let content: Content
+
+    init(_ label: String, @ViewBuilder content: () -> Content) {
+        self.label = label
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(label)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+            content
+        }
+    }
+}
+
+/// A row of tiles to pick one of a few options. The highlight slides from the old choice to
+/// the new one on a spring, and the chosen tile's symbol bounces as it is picked.
+private struct ChoiceTiles: View {
+    struct Choice: Identifiable {
+        let id: String
+        let title: String
+        let caption: String
+        let symbol: String
+    }
+
+    @Binding var selection: String
+    let choices: [Choice]
+    @Namespace private var highlight
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(choices) { choice in
+                Tile(choice: choice, isSelected: choice.id == selection, highlight: highlight) {
+                    withAnimation(Motion.reduced ? nil : Motion.settle) { selection = choice.id }
+                }
+            }
+        }
+    }
+
+    private struct Tile: View {
+        let choice: Choice
+        let isSelected: Bool
+        let highlight: Namespace.ID
+        let pick: () -> Void
+        @State private var hovering = false
+
+        var body: some View {
+            Button(action: pick) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Image(systemName: choice.symbol)
+                        .font(.system(size: 15, weight: .medium))
+                        .symbolVariant(isSelected ? .fill : .none)
+                        .foregroundStyle(isSelected ? AnyShapeStyle(Color.indigo) : AnyShapeStyle(.secondary))
+                        .symbolEffect(.bounce, value: isSelected)
+                        .frame(height: 18)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(choice.title).fontWeight(.medium)
+                        Text(choice.caption)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12)
+                            .fill(.primary.opacity(hovering && !isSelected ? 0.07 : 0.035))
+                        if isSelected {
+                            RoundedRectangle(cornerRadius: 12)
+                                .fill(Color.indigo.opacity(0.14))
+                                .strokeBorder(Color.indigo.opacity(0.75), lineWidth: 1.5)
+                                .matchedGeometryEffect(id: "choice", in: highlight)
+                        }
+                    }
+                }
+                .contentShape(.rect(cornerRadius: 12))
+            }
+            .buttonStyle(PressableStyle())
+            .pointerStyle(.link)
+            .onHover { hovering = $0 }
+            .animation(Motion.snap, value: hovering)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+        }
+    }
+}

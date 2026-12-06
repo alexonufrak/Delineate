@@ -14,6 +14,11 @@
   --glass: rgba(255, 255, 255, 0.58);
   --glass-edge: rgba(255, 255, 255, 0.85);
   --glass-rim: rgba(0, 0, 0, 0.09);
+  --glass-solid: rgba(255, 255, 255, 0.9);
+  --ctl: rgba(255, 255, 255, 0.55);
+  --ctl-hover: rgba(0, 0, 0, 0.07);
+  --ctl-press: rgba(0, 0, 0, 0.13);
+  --tip: rgba(40, 40, 44, 0.86);
   --accent-soft: rgba(94, 92, 230, 0.28);
   --danger: #d93f45;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.06);
@@ -36,6 +41,11 @@
     --glass: rgba(52, 52, 56, 0.52);
     --glass-edge: rgba(255, 255, 255, 0.16);
     --glass-rim: rgba(0, 0, 0, 0.4);
+    --glass-solid: rgba(40, 40, 44, 0.9);
+    --ctl: rgba(255, 255, 255, 0.075);
+    --ctl-hover: rgba(255, 255, 255, 0.13);
+    --ctl-press: rgba(255, 255, 255, 0.22);
+    --tip: rgba(72, 72, 78, 0.9);
     --accent-soft: rgba(132, 130, 255, 0.36);
     --danger: #ff6369;
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.28);
@@ -79,6 +89,16 @@ body > [id^="mm"] {
 }
 #viewport.panning { cursor: grabbing; }
 
+.ripple {
+  position: absolute;
+  width: 220px;
+  height: 220px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent);
+  background: radial-gradient(circle, var(--accent-soft), transparent 70%);
+  pointer-events: none;
+}
+
 #world {
   position: absolute;
   left: 0;
@@ -93,6 +113,7 @@ body > [id^="mm"] {
   position: absolute;
   display: flex;
   align-items: flex-start;
+  transform-origin: 170px 40px; /* arrives and leaves from the input's corner */
 }
 .block.selected { z-index: 2; }
 .block.dragging { z-index: 3; }
@@ -107,6 +128,12 @@ body > [id^="mm"] {
 }
 .block.dragging .card,
 .block.dragging .diagram { box-shadow: var(--shadow-lift); }
+/* Picked up, a block lifts a touch off the canvas, and settles back when dropped. */
+.card-home,
+.diagram { transition: scale 0.28s cubic-bezier(0.3, 1.4, 0.5, 1), box-shadow 0.2s ease, border-color 0.2s ease; }
+.block.dragging .card-home,
+.block.dragging .diagram { scale: 1.012; }
+.panel.collapsed .diagram { cursor: pointer; }
 
 /* The card's place in the block. The card itself can slide away from it to follow the view. */
 .card-home {
@@ -141,19 +168,11 @@ body > [id^="mm"] {
 .block.selected .card-home.floating .card { box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 3px var(--accent-soft), var(--shadow); }
 .block.selected .card-home.floating .card,
 .block.selected.dragging .card { box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 3px var(--accent-soft), var(--shadow-lift); }
-.card-home.away .card { overflow: hidden; }
+/* Away from home the input floats over its own diagrams, so its glass is nearly solid: the
+   text must stay readable whatever is drawn underneath. */
+.card-home.away .card { overflow: hidden; background: var(--glass-solid); }
 .card-home.away .editor-mount { overflow-y: auto; min-height: 0; }
 
-.send-home {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  display: none;
-  place-items: center;
-  color: var(--ink-3);
-}
-.card-home.away .send-home { display: grid; }
-.send-home:hover { background: var(--chip); color: var(--ink-2); }
 
 .card-head {
   display: flex;
@@ -177,55 +196,23 @@ body > [id^="mm"] {
 }
 .title.untitled { color: var(--ink-3); font-weight: 500; }
 
+/* Cursors say what a thing does: a hand on anything that acts when clicked, an I-beam where
+   you type, an open hand on what can be dragged, a closed one while dragging. */
 button {
   font: inherit;
   color: inherit;
   border: 0;
   background: none;
   padding: 0;
-  cursor: default;
+  cursor: pointer;
+  transition: scale 0.18s cubic-bezier(0.3, 1.4, 0.5, 1);
 }
+/* Every button gives a little under the pointer. */
+button:active { scale: 0.9; transition-duration: 0.06s; }
+.mock-veil:active { scale: 1; }
 
-.more {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  display: grid;
-  place-items: center;
-  color: var(--ink-3);
-  opacity: 0;
-  transition: opacity 0.15s ease, background 0.15s ease;
-}
-.card:hover .more,
-.diagram:hover .more,
-.block.selected .more { opacity: 1; }
 
-.tuck {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  display: grid;
-  place-items: center;
-  color: var(--ink-3);
-  opacity: 0;
-  transition: opacity 0.15s ease, background 0.15s ease;
-}
-.diagram:hover .tuck { opacity: 1; }
-.tuck:hover { background: var(--chip); color: var(--ink-2); }
 
-.lock {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  display: grid;
-  place-items: center;
-  color: var(--ink-3);
-  opacity: 0;
-  transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
-}
-.diagram:hover .lock { opacity: 1; }
-.lock:hover { background: var(--chip); color: var(--ink-2); }
-.panel.locked .lock { opacity: 1; color: var(--accent); background: var(--accent-soft); }
 .stale-note {
   display: none;
   font-size: 12px;
@@ -236,7 +223,6 @@ button {
 .panel.collapsed .lock,
 .panel.collapsed .stale-note { display: none; }
 .panel.collapsed.locked .pill-title::before { content: "\1F512\FE0E  "; font-size: 9px; }
-.more:hover { background: var(--chip); color: var(--ink-2); }
 
 .editor {
   min-height: 92px;
@@ -287,22 +273,6 @@ button {
   white-space: nowrap;
 }
 
-.kind {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 9px 0 10px;
-  border-radius: 12px;
-  background: var(--chip);
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--ink-2);
-  white-space: nowrap;
-  transition: background 0.15s ease;
-}
-.kind:hover { background: var(--chip-hover); color: var(--ink); }
-.kind svg { opacity: 0.6; }
 
 .status {
   margin-left: auto;
@@ -324,7 +294,7 @@ button {
 }
 .status .retry:hover { background: var(--chip-hover); }
 
-/* The one spinner used everywhere something is being drawn. The sidebar draws the same ring. */
+/* The spinner for a diagram that is being drawn. (In the sidebar, a working project's name shimmers instead.) */
 .spinner {
   flex: none;
   width: 11px;
@@ -365,6 +335,8 @@ button {
   margin-right: 16px;
 }
 .stack:empty { display: none; }
+.stack { transform-origin: 0 0; will-change: transform; }
+.stack.away { position: relative; z-index: 2; }
 .pill-title {
   display: none;
   flex: 1;
@@ -395,8 +367,7 @@ button {
 .panel.collapsed .diagram-head { height: 28px; padding: 0 10px; gap: 6px; }
 .panel.collapsed .pill-title { display: block; }
 .panel.collapsed .kind,
-.panel.collapsed .tuck,
-.panel.collapsed .more,
+.panel.collapsed .actions,
 .panel.collapsed .status .retry { display: none; }
 .panel.collapsed .status { margin-left: 0; padding: 0; font-size: 0; }
 .panel.collapsed .status.error::after { content: "!"; font-size: 11px; font-weight: 700; color: var(--danger); }
@@ -411,17 +382,37 @@ button {
 .panel.collapsed .blank-note { font-size: 10.5px; max-width: 150px; margin: 0 auto; padding-top: 30px; }
 .panel.collapsed .mock { box-shadow: 0 0 0 2px var(--line); }
 
-/* A diagram in flight to the stack: a copy of it at full size, which the real thumbnail replaces. */
+/* A diagram in flight to or from the stack: a frame that changes size and place, with a copy of
+   the drawing inside scaling along with it. The real diagram takes over once they match. */
 .ghost {
-  position: absolute !important;
+  position: absolute;
   z-index: 6;
-  margin: 0;
+  overflow: hidden;
   pointer-events: none;
-  transform-origin: 0 0;
+  background: var(--card);
+  border: 0.5px solid var(--line);
   box-shadow: var(--shadow-lift);
-  will-change: transform, opacity;
+  will-change: left, top, width, height;
+}
+.ghost .art { will-change: transform; }
+.ghost-label {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  top: 0;
+  height: 28px;
+  line-height: 28px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  z-index: 1;
 }
 .ghost-sheet { width: 100%; height: 100%; background: #fff; }
+/* While positions are measured, the pile's tilt is switched off so the numbers are exact. */
+.block.measuring .panel.collapsed { transform: none !important; transition: none !important; }
 
 .diagram {
   transform-origin: 0 0;
@@ -538,29 +529,6 @@ button {
   gap: 8px;
   margin: 8px 0 0 12px;
 }
-.add-panel,
-.stack-all {
-  flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  color: var(--ink-2);
-  background: var(--glass);
-  -webkit-backdrop-filter: blur(20px) saturate(190%);
-  backdrop-filter: blur(20px) saturate(190%);
-  border: 0.5px solid var(--glass-rim);
-  box-shadow: inset 0 1px 0 var(--glass-edge), var(--shadow);
-  opacity: 0;
-  transition: opacity 0.15s ease, color 0.15s ease, transform 0.15s ease;
-}
-.block:hover .add-panel,
-.block.selected .add-panel,
-.block:hover .stack-all,
-.block.selected .stack-all { opacity: 1; }
-.add-panel:hover,
-.stack-all:hover { color: var(--accent); transform: scale(1.06); }
 
 /* Empty canvas */
 
@@ -578,4 +546,158 @@ button {
 @media (prefers-reduced-motion: reduce) {
   .stage .art.fresh, .panel.working .diagram::before { animation: none; }
   .panel.collapsed { transition: none; }
+  button, .card-home, .diagram { transition: none; }
+}
+
+/* The glow a finished diagram's edges carry for a moment after the completion wave has swept
+   it. It is part of the card, so it moves, zooms and tucks with the card. */
+@property --halo-turn { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+.halo {
+  position: absolute; inset: -1px; z-index: 5; border-radius: inherit; pointer-events: none;
+  opacity: 0;
+  animation: halo 1.9s cubic-bezier(0.3, 0, 0.2, 1) 0.2s both;
+}
+.halo::before, .halo::after {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; padding: 2px;
+  background: conic-gradient(from var(--halo-turn), #ff5fa2, #ffb347, #7be37b, #4fd8ff, #a78bfa, #ff5fa2);
+  -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+.halo::after { padding: 10px; filter: blur(8px); opacity: 0.55; }
+@keyframes halo {
+  0% { opacity: 0; --halo-turn: 0deg; }
+  25% { opacity: 1; }
+  55% { opacity: 1; }
+  100% { opacity: 0; --halo-turn: 120deg; }
+}
+@media (prefers-reduced-motion: reduce) { .halo { display: none; } }
+
+/* Controls on a card. They are glass: one capsule per card holds its actions, the type chip is
+   a capsule of its own, and the two round buttons beside the last diagram float over the
+   canvas. They are always there, quiet until the card has the pointer, with a target larger
+   than the mark and a short label after a moment's hover. */
+.actions, .kind, .add-panel, .stack-all {
+  background: var(--ctl);
+  -webkit-backdrop-filter: blur(18px) saturate(185%);
+  backdrop-filter: blur(18px) saturate(185%);
+  border: 0.5px solid var(--glass-rim);
+  box-shadow: inset 0 1px 0 var(--glass-edge), inset 0 -0.5px 0 rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.07);
+}
+.actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  height: 30px;
+  padding: 0 2px;
+  border-radius: 15px;
+  opacity: 0.58;
+  transition: opacity 0.18s ease;
+}
+.card:hover .actions,
+.diagram:hover .actions,
+.block.selected .card .actions,
+.actions:focus-within,
+.panel.locked .actions { opacity: 1; }
+.actions button {
+  position: relative;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--ink-2);
+  transition: background 0.15s ease, color 0.15s ease, scale 0.18s cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+/* The target reaches past the mark, up to its neighbours and the capsule's edge. */
+.actions button::before { content: ''; position: absolute; inset: -6px -1px; }
+.actions button:hover { background: var(--ctl-hover); color: var(--ink); }
+.actions button:active { background: var(--ctl-press); }
+.actions .send-home { display: none; }
+.card-home.away .actions .send-home { display: grid; }
+.card-head .actions { height: 28px; border-radius: 14px; }
+.card-head .actions button { width: 24px; height: 24px; }
+.panel.locked .lock,
+.panel.locked .lock:hover { color: var(--accent); background: var(--accent-soft); }
+
+.kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px 0 12px;
+  border-radius: 15px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease, scale 0.18s cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+.kind:hover { color: var(--ink); background: linear-gradient(var(--ctl-hover), var(--ctl-hover)), var(--ctl); }
+.kind:active { scale: 0.96; }
+.kind svg { opacity: 0.6; transition: translate 0.2s cubic-bezier(0.3, 1.4, 0.5, 1), opacity 0.15s ease; }
+.kind:hover svg { opacity: 1; translate: 0 1.5px; }
+
+.add-panel,
+.stack-all {
+  position: relative;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--ink-2);
+  opacity: 0.5;
+  transition: opacity 0.18s ease, color 0.15s ease, scale 0.18s cubic-bezier(0.3, 1.4, 0.5, 1), box-shadow 0.18s ease;
+}
+.block:hover .add-panel,
+.block.selected .add-panel,
+.block:hover .stack-all,
+.block.selected .stack-all,
+.add-panel:focus-visible,
+.stack-all:focus-visible { opacity: 1; }
+.add-panel:hover,
+.stack-all:hover {
+  color: var(--accent);
+  scale: 1.08;
+  box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 3px var(--accent-soft), var(--shadow);
+}
+.add-panel:active,
+.stack-all:active { scale: 0.92; }
+
+button:focus { outline: none; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* A control's label. It waits a moment so it never flickers as the pointer passes, then
+   slides out: under a control in a card, beside the two round buttons. */
+[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 8px);
+  right: -4px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
+  color: #fff;
+  background: var(--tip);
+  -webkit-backdrop-filter: blur(14px) saturate(180%);
+  backdrop-filter: blur(14px) saturate(180%);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+  pointer-events: none;
+  opacity: 0;
+  translate: 0 -3px;
+  transition: opacity 0.12s ease, translate 0.12s ease;
+}
+[data-tip]:hover::after { opacity: 1; translate: 0 0; transition: opacity 0.16s ease 0.45s, translate 0.2s cubic-bezier(0.3, 1.4, 0.5, 1) 0.45s; }
+[data-tip]:active::after { opacity: 0; transition: none; }
+.tools [data-tip]::after { top: 50%; right: auto; left: calc(100% + 10px); translate: -3px -50%; }
+.tools [data-tip]:hover::after { translate: 0 -50%; }
+.block.dragging [data-tip]::after { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  [data-tip]::after, .kind svg { transition: opacity 0.12s ease; translate: none; }
 }

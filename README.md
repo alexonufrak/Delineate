@@ -16,6 +16,13 @@ A Mac app that turns what you write into diagrams, live. Type an outline of step
 - **Diagrams tuck into a stack.** The – button on a diagram shrinks it to a live thumbnail in a pile beside the input. The pile overlaps like a deck and fans out under the pointer; click a thumbnail to open it again. "Stack Diagrams" and "Open All Diagrams" in the input's ⋯ menu do the whole row at once. The choice is saved with the project.
 - The input and all its diagrams still move as one: drag the input's header or any diagram.
 
+## Settings, sidebar and motion
+
+- **Settings** open inside the main window, over the blurred canvas: the gear at the bottom of the sidebar, or ⌘,. Model, effort, how long to wait before redrawing, light or dark, and where Claude Code lives. Done, Escape or picking a project closes them.
+- **Sidebar.** Drag its edge to resize; the edge lights up under the pointer. A project that is being drawn shimmers its name.
+- **Completion wave.** When Claude finishes a first drawing or a prototype, a wave of colour sweeps down that diagram's card, bending and colour-splitting what it passes, and its edges glow for a moment. It can be turned off in Settings.
+- **Motion and glass** follow the rules in `AGENTS.md`.
+
 ## Mockups
 
 The type menu on a diagram ends with **Mockup**, which has three levels: Wireframe, Lo-fi and Hi-fi. A mockup is an interactive HTML prototype Claude writes from the same text, shown in a phone, tablet or desktop frame that Claude picks to suit the notes.
@@ -49,6 +56,9 @@ Pasted text keeps its indentation and list markers.
 - [Claude Code](https://code.claude.com) installed and signed in (`claude auth login`). Delineate uses your existing Claude subscription through the CLI, so there is no API key to manage.
 
 ## Build and run
+
+The app includes a Metal shader, so Xcode's Metal Toolchain must be installed once: `xcodebuild -downloadComponent MetalToolchain`.
+
 
 ```sh
 open Delineate.xcodeproj        # then Run

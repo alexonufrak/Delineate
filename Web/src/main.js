@@ -217,6 +217,13 @@ function sweepStrays() {
   document.querySelectorAll('body > [id^="dmm"], body > [id^="mm"]').forEach((node) => node.remove());
 }
 
+// Where a diagram's card is on screen, so the app can play its completion wave on exactly that card.
+function frameOfCard(panel) {
+  const rect = panel.diagram.getBoundingClientRect();
+  const corner = (parseFloat(getComputedStyle(panel.diagram).borderTopLeftRadius) || 16) * view.k;
+  return { frame: { x: rect.left, y: rect.top, width: rect.width, height: rect.height, corner } };
+}
+
 // Mermaid keeps global state while it renders, so renders run one at a time.
 function render(panel, source, { preview = false } = {}) {
   const token = ++panel.renderToken;
@@ -352,7 +359,14 @@ function mockupShim(token) {
     + 'addEventListener("unhandledrejection",function(e){say({error:String(e.reason&&e.reason.message||e.reason||"Unhandled rejection")})});'
     + 'addEventListener("load",function(){setTimeout(function(){'
     + 'var b=document.body;if(!b||(!b.children.length&&!b.textContent.trim()))say({error:"The page rendered nothing."});else say({loaded:true})'
-    + '},80)});})();</' + 'script>';
+    + '},80)});'
+    // The pointer a prototype wants, so the app can show it while the mouse is inside the frame.
+    + 'var c="";function cur(e){var el=e.target;if(!el||el.nodeType!==1)return;var k=getComputedStyle(el).cursor;'
+    + 'if(k==="auto"){k=el.closest("a[href],button,select,summary,label,[role=button],[role=tab],[role=link],[onclick],input[type=button],input[type=submit],input[type=reset],input[type=checkbox],input[type=radio],input[type=range]")?"pointer":(el.closest("input,textarea,[contenteditable]")?"text":"default")}'
+    + 'if(k!==c){c=k;parent.postMessage({delineate:t,cursor:k},"*")}}'
+    + 'addEventListener("mousemove",cur,true);addEventListener("mouseup",cur,true);'
+    + 'document.addEventListener("mouseleave",function(){c=""});'
+    + '})();</' + 'script>';
 }
 
 function mockupDocument(html, token) {
@@ -367,6 +381,12 @@ const mockupReports = new Map(); // token -> finish(ok, error)
 
 window.addEventListener('message', (event) => {
   const token = event.data?.delineate;
+  if (typeof event.data?.cursor === 'string') {
+    // Only a prototype that is switched on has the mouse; anything else is ignored.
+    const live = [...document.querySelectorAll('.mock.live iframe')].some((frame) => frame.contentWindow === event.source);
+    if (live) showCursor(event.data.cursor);
+    return;
+  }
   const finish = mockupReports.get(token);
   if (!finish) return;
   finish(event.source, !event.data.error, event.data.error);
@@ -433,11 +453,19 @@ const ELLIPSIS = '<svg width="14" height="4" viewBox="0 0 14 4" fill="currentCol
 const HOME = '<svg width="13" height="12" viewBox="0 0 13 12" fill="none"><path d="M5 2.5L1.5 6 5 9.5M2 6h6.5a3 3 0 013 3v1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const LOCK = '<svg width="12" height="13" viewBox="0 0 12 13" fill="none"><rect x="2" y="5.75" width="8" height="5.75" rx="1.6" stroke="currentColor" stroke-width="1.4"/><path d="M4 5.5V4a2 2 0 014 0v1.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 const UNLOCK = '<svg width="12" height="13" viewBox="0 0 12 13" fill="none"><rect x="2" y="5.75" width="8" height="5.75" rx="1.6" stroke="currentColor" stroke-width="1.4"/><path d="M4 5.5V4a2 2 0 013.8-.9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
-const TUCK = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2.5 6h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+// Two arrows meeting in the middle: shrink this diagram into the stack.
+const TUCK = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M1.6 1.6l3.1 3.1M4.9 2.2v2.7H2.2M10.4 10.4L7.3 7.3M7.1 9.8V7.1h2.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const UNTUCK = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><rect x="2.25" y="2.25" width="7.5" height="7.5" rx="2" stroke="currentColor" stroke-width="1.5"/></svg>';
 const STACK = '<svg width="13" height="13" viewBox="0 0 13 13" fill="none"><path d="M6.5 1.6l5 2.6-5 2.6-5-2.6 5-2.6z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M1.8 6.6l4.7 2.4 4.7-2.4M1.8 8.9l4.7 2.4 4.7-2.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const SPREAD = '<svg width="13" height="13" viewBox="0 0 13 13" fill="none"><rect x="1.4" y="2.4" width="4.2" height="8.2" rx="1.3" stroke="currentColor" stroke-width="1.4"/><rect x="7.4" y="2.4" width="4.2" height="8.2" rx="1.3" stroke="currentColor" stroke-width="1.4"/></svg>';
 const PLUS = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M6 1.5v9M1.5 6h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+
+// A control's short label, shown beside it after a moment's hover, and its full description
+// for VoiceOver.
+function tip(button, short, full = short) {
+  button.dataset.tip = short;
+  button.setAttribute('aria-label', full);
+}
 
 function anchorBelow(button) {
   const rect = button.getBoundingClientRect();
@@ -454,8 +482,10 @@ function addBlock(data) {
       <div class="card">
         <div class="card-head">
           <span class="title"></span>
-          <button class="send-home" title="Send the input back to its place">${HOME}</button>
-          <button class="more" title="More">${ELLIPSIS}</button>
+          <div class="actions">
+            <button class="send-home" data-tip="Back to its place" aria-label="Send the input back to its place">${HOME}</button>
+            <button class="more" data-tip="More" aria-label="More">${ELLIPSIS}</button>
+          </div>
         </div>
         <div class="editor-mount"></div>
       </div>
@@ -463,7 +493,7 @@ function addBlock(data) {
     <div class="stack"></div>
     <div class="panels"></div>
     <div class="tools">
-      <button class="add-panel" title="Add another diagram from this text">${PLUS}</button>
+      <button class="add-panel" data-tip="Add a diagram" aria-label="Add another diagram from this text">${PLUS}</button>
       <button class="stack-all"></button>
     </div>`;
 
@@ -548,13 +578,15 @@ function addPanel(block, data) {
   el.innerHTML = `
     <div class="diagram">
       <div class="diagram-head">
-        <button class="kind" title="Diagram type"><span class="kind-label"></span>${CHEVRON}</button>
+        <button class="kind" aria-label="Diagram type"><span class="kind-label"></span>${CHEVRON}</button>
         <span class="pill-title"></span>
         <span class="status"></span>
         <span class="stale-note">Notes changed</span>
-        <button class="lock"></button>
-        <button class="tuck" title="Tuck into the stack">${TUCK}</button>
-        <button class="more" title="More">${ELLIPSIS}</button>
+        <div class="actions">
+          <button class="lock"></button>
+          <button class="tuck" data-tip="Stack" aria-label="Tuck into the stack">${TUCK}</button>
+          <button class="more" data-tip="More" aria-label="More">${ELLIPSIS}</button>
+        </div>
       </div>
       <div class="stage"></div>
     </div>`;
@@ -630,7 +662,7 @@ function seat(panel) {
   (collapsed ? block.stack : block.row).insertBefore(panel.el, after ? after.el : null);
   panel.el.classList.toggle('collapsed', collapsed);
   panel.tuck.innerHTML = collapsed ? UNTUCK : TUCK;
-  panel.tuck.title = collapsed ? 'Open this diagram' : 'Tuck into the stack';
+  tip(panel.tuck, collapsed ? 'Open' : 'Stack', collapsed ? 'Open this diagram' : 'Tuck into the stack');
   if (livePanel === panel) setLive(null);
   fitThumb(panel);
 }
@@ -665,30 +697,101 @@ function setCollapsed(panel, collapsed, options) {
   changeCollapsed(panel.block, [panel], collapsed, options);
 }
 
+// ---------------------------------------------------------------- motion
+
+// The rules these follow are written down in AGENTS.md ("Motion"). In short: things move from
+// where they were to where they are going instead of fading out and in, they move on springs,
+// and anything that can be interrupted settles first.
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const still = () => reduceMotion.matches;
+
+// A damped spring sampled into a CSS `linear()` easing, so web animations move like SwiftUI's.
+function spring(damping, stiffness = 10.5) {
+  const damped = stiffness * Math.sqrt(1 - damping * damping);
+  const points = [];
+  for (let step = 0; step <= 48; step += 1) {
+    const t = step / 48;
+    const value = 1 - Math.exp(-damping * stiffness * t)
+      * (Math.cos(damped * t) + ((damping * stiffness) / damped) * Math.sin(damped * t));
+    points.push(step === 48 ? 1 : Number(value.toFixed(4)));
+  }
+  return `linear(${points.join(', ')})`;
+}
+const SPRING = spring(0.78); // settles with a hint of overshoot: moving and resizing
+const BOUNCE = spring(0.55); // livelier: small things arriving
+const MORPH_MS = 620;
+const STAGGER_MS = 60;
+
+const play = (el, frames, options) => el.animate(frames, { duration: MORPH_MS, easing: SPRING, fill: 'backwards', ...options });
+
+// A small thing arriving: it grows into place with a bounce.
+function arrive(el, { from = 'scale(0.9)', duration = 460, delay = 0 } = {}) {
+  if (still()) return;
+  play(el, [{ opacity: 0, transform: from }, { opacity: 1, offset: 0.4 }, { opacity: 1, transform: 'none' }], { duration, delay, easing: BOUNCE });
+}
+
+// A small thing leaving: it shrinks away quickly, then `done` removes it.
+function depart(el, done) {
+  if (still()) { done(); return; }
+  el.style.pointerEvents = 'none';
+  el.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(0.92)' }], { duration: 170, easing: 'cubic-bezier(0.4, 0, 1, 1)', fill: 'forwards' })
+    .finished.then(done, done);
+}
+
+// A quick pop that confirms a click landed.
+function pop(el) {
+  if (still()) return;
+  el.animate([{ scale: 1 }, { scale: 1.28 }, { scale: 1 }], { duration: 320, easing: BOUNCE });
+}
+
+// Where everything in a block is, so whatever moves can glide from its old place to its new one.
+function measureLayout(block) {
+  const rects = new Map();
+  block.panels.forEach((panel) => rects.set(panel.diagram, panel.diagram.getBoundingClientRect()));
+  const tools = block.el.querySelector('.tools');
+  rects.set(tools, tools.getBoundingClientRect());
+  return rects;
+}
+
+function glide(block, before, skip = []) {
+  if (still()) return;
+  before.forEach((first, el) => {
+    if (!el.isConnected || skip.includes(el)) return;
+    const last = el.getBoundingClientRect();
+    const dx = (first.left - last.left) / view.k;
+    const dy = (first.top - last.top) / view.k;
+    if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) play(el, [{ translate: `${dx}px ${dy}px` }, { translate: '0px 0px' }]);
+  });
+  play(block.rail, [{ opacity: 0 }, { opacity: 0, offset: 0.5 }, { opacity: 1 }], { easing: 'linear' });
+}
+
 // ---------------------------------------------------------------- tucking and opening, in motion
 
-// Tucking a diagram doesn't swap a big card for a small one. The diagram itself flies to the
-// stack, shrinking as it goes, and lands as its thumbnail; opening one grows it back out of
-// the pile. Everything it leaves behind or pushes aside glides to its new place.
-const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-const SPRING = 'cubic-bezier(0.22, 1.16, 0.36, 1)';
-const GLIDE = 'cubic-bezier(0.3, 0, 0.15, 1)';
-const MORPH_MS = 480;
-const STAGGER_MS = 55;
-
-function changeCollapsed(block, candidates, collapsed, { report = true } = {}) {
+// Tucking a diagram is one continuous move, not a swap. The diagram's own frame shrinks and
+// travels to its place in the stack while the drawing inside scales down with it, so what
+// lands is exactly the thumbnail. Opening one plays the same move in reverse. Nothing fades
+// out and back in: the moving copy is replaced by the real thing only once they match.
+function changeCollapsed(block, candidates, collapsed, options = {}) {
   const changing = candidates.filter((panel) => Boolean(panel.data.collapsed) !== collapsed);
   if (!changing.length) return;
-  const moving = !reduceMotion.matches && block.el.isConnected;
+  morphCollapsed(block, changing, collapsed, options);
+  // The input just changed size, so the canvas moves to take all of it in, in step with the
+  // diagrams as they fly. Loading a saved canvas (report off) leaves the view where it was.
+  if (options.report !== false && block.el.isConnected) frameBlock(block);
+}
+
+function morphCollapsed(block, changing, collapsed, { report = true } = {}) {
+  const moving = !still() && block.el.isConnected;
 
   let before = null;
-  const ghosts = new Map();
+  const flights = new Map();
   if (moving) {
-    // Settle anything still in flight, so positions are measured at rest.
+    // Settle anything still in flight, so positions are measured at rest and untilted.
     block.el.getAnimations({ subtree: true }).forEach((animation) => animation.finish());
     block.el.querySelectorAll('.ghost').forEach((ghost) => ghost.remove());
+    block.el.classList.add('measuring');
     before = measureLayout(block);
-    if (collapsed) changing.forEach((panel) => ghosts.set(panel, ghostOf(panel, block, before.get(panel.diagram))));
+    changing.forEach((panel) => flights.set(panel, { from: shapeOf(panel), art: copyOfArt(panel) }));
   }
 
   changing.forEach((panel) => {
@@ -698,84 +801,76 @@ function changeCollapsed(block, candidates, collapsed, { report = true } = {}) {
   });
   paintTitle(block);
   drawRail(block);
-  if (moving) morph(block, changing, collapsed, before, ghosts);
+
+  if (!moving) return;
+  changing.forEach((panel) => { flights.get(panel).to = shapeOf(panel); });
+  glide(block, before, changing.map((panel) => panel.diagram));
+  block.el.classList.remove('measuring');
+  changing.forEach((panel, index) => fly(block, panel, flights.get(panel), collapsed, index * STAGGER_MS));
 }
 
-function measureLayout(block) {
-  const rects = new Map();
-  block.panels.forEach((panel) => rects.set(panel.diagram, panel.diagram.getBoundingClientRect()));
-  const tools = block.el.querySelector('.tools');
-  rects.set(tools, tools.getBoundingClientRect());
-  return rects;
+// The frame of a diagram and of the drawing inside it, as they are on screen right now.
+function shapeOf(panel) {
+  const art = panel.stage.querySelector('.art');
+  return {
+    box: panel.diagram.getBoundingClientRect(),
+    art: art ? art.getBoundingClientRect() : null,
+    natural: art ? art.offsetWidth : 0,
+    radius: parseFloat(getComputedStyle(panel.diagram).borderTopLeftRadius) || 16,
+  };
 }
 
-// A stand-in for a diagram at the size and place it has right now. It is what flies to the
-// stack, so the real element can already be sitting there as a thumbnail.
-function ghostOf(panel, block, rect) {
-  const origin = block.el.getBoundingClientRect();
-  const ghost = panel.diagram.cloneNode(true);
-  ghost.classList.add('ghost');
+function copyOfArt(panel) {
+  const art = panel.stage.querySelector('.art');
+  if (!art) return null;
+  const copy = art.cloneNode(true);
   // A cloned frame would load the prototype a second time. A blank sheet stands in for it.
-  ghost.querySelectorAll('iframe').forEach((frame) => frame.replaceWith(Object.assign(document.createElement('div'), { className: 'ghost-sheet' })));
-  // Ids stay: Mermaid scopes each diagram's colours to its SVG's id.
-  Object.assign(ghost.style, {
-    left: `${(rect.left - origin.left) / view.k}px`,
-    top: `${(rect.top - origin.top) / view.k}px`,
-    width: `${rect.width / view.k}px`,
-    height: `${rect.height / view.k}px`,
-  });
-  block.el.appendChild(ghost);
-  return ghost;
+  copy.querySelectorAll('iframe').forEach((frame) => frame.replaceWith(Object.assign(document.createElement('div'), { className: 'ghost-sheet' })));
+  copy.querySelectorAll('.mock-veil').forEach((veil) => veil.remove());
+  copy.classList.remove('fresh');
+  Object.assign(copy.style, { position: 'absolute', left: '0', top: '0', transform: '', transformOrigin: '0 0' });
+  return copy;
 }
 
-function morph(block, changing, collapsed, before, ghosts) {
+function fly(block, panel, { from, to, art }, collapsed, delay) {
   const k = view.k;
-  const play = (el, frames, options) => el.animate(frames, { duration: MORPH_MS, fill: 'backwards', ...options });
-
-  before.forEach((first, el) => {
-    if (!el.isConnected) return;
-    const last = el.getBoundingClientRect();
-    const dx = (first.left - last.left) / k;
-    const dy = (first.top - last.top) / k;
-    const panel = changing.find((candidate) => candidate.diagram === el);
-
-    if (!panel) {
-      // A neighbour: glide from where it was to where it is now.
-      if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
-        play(el, [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { easing: SPRING });
-      }
-      return;
-    }
-
-    const delay = changing.indexOf(panel) * STAGGER_MS;
-    if (collapsed) {
-      // The full diagram flies to the pile and shrinks to the thumbnail's width, thinning out
-      // as it arrives, while the thumbnail pops in underneath it.
-      const ghost = ghosts.get(panel);
-      const scale = last.width / first.width;
-      play(ghost, [
-        { transform: 'none', opacity: 1 },
-        { opacity: 1, offset: 0.6 },
-        { transform: `translate(${-dx}px, ${-dy}px) scale(${scale})`, opacity: 0 },
-      ], { delay, easing: GLIDE, fill: 'both' }).finished.then(() => ghost.remove(), () => ghost.remove());
-      play(el, [
-        { opacity: 0, transform: 'scale(0.8)' },
-        { opacity: 0, transform: 'scale(0.8)', offset: 0.5 },
-        { opacity: 1, transform: 'none' },
-      ], { delay, duration: MORPH_MS + 160, easing: SPRING });
-    } else {
-      // The diagram grows out of its thumbnail's spot, with a little overshoot as it lands.
-      const scale = first.width / last.width;
-      play(el, [
-        { transform: `translate(${dx}px, ${dy}px) scale(${scale})`, opacity: 0.5 },
-        { opacity: 1, offset: 0.35 },
-        { transform: 'none', opacity: 1 },
-      ], { delay, duration: MORPH_MS + 60, easing: SPRING });
-    }
+  const origin = block.el.getBoundingClientRect();
+  const local = (rect) => ({
+    left: `${(rect.left - origin.left) / k}px`, top: `${(rect.top - origin.top) / k}px`,
+    width: `${rect.width / k}px`, height: `${rect.height / k}px`,
   });
 
-  // The connectors are redrawn for the new layout; they fade in once things have landed.
-  play(block.rail, [{ opacity: 0 }, { opacity: 0, offset: 0.55 }, { opacity: 1 }], { duration: MORPH_MS + 120 });
+  const ghost = document.createElement('div');
+  ghost.className = 'ghost';
+  const label = document.createElement('div');
+  label.className = 'ghost-label';
+  label.textContent = panel.pillTitle.textContent;
+  ghost.append(label);
+  if (art) ghost.append(art);
+  block.el.appendChild(ghost);
+
+  const timing = { delay, fill: 'both' };
+  const done = play(ghost, [
+    { ...local(from.box), borderRadius: `${from.radius}px` },
+    { ...local(to.box), borderRadius: `${to.radius}px` },
+  ], timing);
+
+  if (art && from.art && to.art && from.natural) {
+    const place = (shape) => {
+      const scale = shape.art.width / k / shape.natural;
+      return `translate(${(shape.art.left - shape.box.left) / k}px, ${(shape.art.top - shape.box.top) / k}px) scale(${scale})`;
+    };
+    play(art, [{ transform: place(from) }, { transform: place(to) }], timing);
+  }
+  // The thumbnail's title strip is only there at the small end of the move.
+  play(label, collapsed
+    ? [{ opacity: 0 }, { opacity: 0, offset: 0.45 }, { opacity: 1 }]
+    : [{ opacity: 1 }, { opacity: 0, offset: 0.3 }, { opacity: 0 }], { ...timing, easing: 'linear' });
+
+  // The real diagram waits, invisible, in its new place until the moving copy has become it.
+  const wait = panel.diagram.animate([{ opacity: 0 }, { opacity: 0 }], { duration: MORPH_MS + delay, fill: 'none' });
+  const land = () => { wait.cancel(); ghost.remove(); };
+  done.finished.then(land, land);
 }
 
 // ---------------------------------------------------------------- connectors
@@ -788,7 +883,7 @@ const CARD_WIDTH = 340;
 function paintTools(block) {
   const anyOpen = block.panels.some((panel) => !panel.data.collapsed);
   block.stackAll.innerHTML = anyOpen ? STACK : SPREAD;
-  block.stackAll.title = anyOpen ? 'Stack all diagrams' : 'Open all diagrams';
+  tip(block.stackAll, anyOpen ? 'Stack all' : 'Open all', anyOpen ? 'Stack all diagrams' : 'Open all diagrams');
 }
 
 function drawRail(block) {
@@ -826,15 +921,20 @@ function drawRail(block) {
 // the block's far edge, so it never follows you to a different input. "Send back" parks it at
 // home until home comes back into view.
 function measure(block) {
+  const stacked = block.stack.children.length > 0;
   block.size = {
     width: block.el.offsetWidth, height: block.el.offsetHeight,
     cardWidth: block.home.offsetWidth, cardHeight: block.card.offsetHeight,
+    // The stack of tucked diagrams travels with the input, so the input never covers it.
+    stackLeft: stacked ? block.stack.offsetLeft - block.home.offsetLeft : 0,
+    stackWidth: stacked ? block.stack.offsetWidth : 0,
   };
 }
 
 function updateFollow(block, { animate = false } = {}) {
   if (!block.size) return;
-  const { width, height, cardWidth, cardHeight } = block.size;
+  const { width, height, cardWidth, cardHeight, stackLeft, stackWidth } = block.size;
+  const unit = stackWidth ? stackLeft + stackWidth : cardWidth; // input plus its stack
   const margin = 16 / view.k;
   const clamp = (value, max) => Math.min(Math.max(value, 0), Math.max(0, max));
   const wantX = (LEFT_INSET - view.x) / view.k + margin - block.data.x;
@@ -848,7 +948,7 @@ function updateFollow(block, { animate = false } = {}) {
 
   const room = (window.innerHeight - TOP_INSET - 32) / view.k / scale; // in the card's own units
   const tall = Math.min(cardHeight, room) * scale;
-  let x = clamp(wantX, width - 44 - cardWidth * scale);
+  let x = clamp(wantX, width - 44 - unit * scale);
   let y = clamp(wantY, height - tall);
   if (x === 0 && y === 0) block.follow = true; // home is in view again
   if (!block.follow) { x = 0; y = 0; }
@@ -856,9 +956,14 @@ function updateFollow(block, { animate = false } = {}) {
   if (!away) scale = 1;
   if (x === block.shift.x && y === block.shift.y && scale === block.shift.scale && !animate) return;
   block.shift = { x, y, scale };
-  block.card.style.transition = animate ? 'transform 0.32s cubic-bezier(0.2, 0.8, 0.2, 1)' : '';
+  const transition = animate ? 'transform 0.32s cubic-bezier(0.2, 0.8, 0.2, 1)' : '';
+  block.card.style.transition = transition;
   block.card.style.transform = away ? `translate(${x}px, ${y}px) scale(${scale})` : '';
   block.card.style.maxHeight = away ? `${room}px` : '';
+  // The stack keeps its place beside the card: same move, scaled about the card's corner.
+  block.stack.style.transition = transition;
+  block.stack.style.transform = away ? `translate(${x + stackLeft * (scale - 1)}px, ${y}px) scale(${scale})` : '';
+  block.stack.classList.toggle('away', away);
   block.home.classList.toggle('away', away);
   block.home.classList.toggle('floating', x > 0); // over the diagrams, not just down its own column
 }
@@ -881,12 +986,14 @@ function paintTitle(block) {
 
 function paintKind(panel) {
   const kind = panel.data.kind || 'auto';
-  if (kind !== 'auto') {
-    panel.kindLabel.textContent = KIND_NAMES[kind] || kind;
-    return;
-  }
-  const drawn = panel.data.source ? drawnName(panel.data.source) : null;
-  panel.kindLabel.textContent = drawn ? `Auto · ${drawn}` : 'Auto';
+  panel.el.classList.toggle('mockup', isMockup(panel));
+  const drawn = kind === 'auto' && panel.data.source ? drawnName(panel.data.source) : null;
+  const label = kind !== 'auto' ? (KIND_NAMES[kind] || kind) : (drawn ? `Auto · ${drawn}` : 'Auto');
+  if (panel.kindLabel.textContent === label) return;
+  const first = !panel.kindLabel.textContent;
+  panel.kindLabel.textContent = label;
+  // A new name rolls in from below.
+  if (!first && !still()) play(panel.kindLabel, [{ opacity: 0, translate: '0 5px' }, { opacity: 1, translate: '0 0' }], { duration: 300 });
 }
 
 // A locked diagram stays as it is while the text changes. If the text has moved on since, it
@@ -895,10 +1002,12 @@ function paintLock(panel) {
   const locked = Boolean(panel.data.locked);
   panel.el.classList.toggle('locked', locked);
   panel.el.classList.toggle('stale', locked && Boolean(panel.data.stale));
+  if (panel.lock.dataset.locked !== undefined && panel.lock.dataset.locked !== String(locked)) pop(panel.lock);
+  panel.lock.dataset.locked = String(locked);
   panel.lock.innerHTML = locked ? LOCK : UNLOCK;
-  panel.lock.title = locked
+  tip(panel.lock, locked ? 'Unlock' : 'Lock', locked
     ? 'Locked: this diagram ignores changes to the text. Click to unlock.'
-    : 'Lock this diagram so changes to the text leave it alone';
+    : 'Lock this diagram so changes to the text leave it alone');
 }
 
 function paintStatus(panel, status, error) {
@@ -945,6 +1054,7 @@ function startDrag(block, event) {
     block.data.x = Math.round(origin.x + dx);
     block.data.y = Math.round(origin.y + dy);
     place(block);
+    canvasMoved();
   };
   const end = () => {
     window.removeEventListener('pointermove', move);
@@ -959,12 +1069,75 @@ function startDrag(block, event) {
   window.addEventListener('pointerup', end);
 }
 
+// ---------------------------------------------------------------- pointer
+
+// The page says which pointer belongs under the mouse and the app shows it. The styles in
+// canvas.css stay the single source of truth for which element gets which pointer; this only
+// carries the answer across, because the app's own pointer handling sits over the web view.
+const CURSORS = new Set(['default', 'pointer', 'text', 'grab', 'grabbing', 'col-resize', 'row-resize', 'zoom-in', 'zoom-out', 'not-allowed']);
+let shownCursor = 'default';
+
+function showCursor(name) {
+  const cursor = CURSORS.has(name) ? name : 'default';
+  if (cursor === shownCursor) return;
+  shownCursor = cursor;
+  post({ type: 'cursor', cursor });
+}
+
+function trackCursor(event) {
+  const el = event.target instanceof Element ? event.target : null;
+  // Inside a running prototype the frame reports for itself.
+  if (!el || el.tagName === 'IFRAME') return;
+  showCursor(getComputedStyle(el).cursor);
+}
+
+window.addEventListener('pointermove', trackCursor, { capture: true, passive: true });
+// A press or release changes what is under the mouse (a grab becomes a grip) once its own
+// handlers have run.
+for (const type of ['pointerdown', 'pointerup']) {
+  window.addEventListener(type, (event) => requestAnimationFrame(() => trackCursor(event)), { capture: true, passive: true });
+}
+
 // ---------------------------------------------------------------- pan and zoom
 
 let viewTimer = null;
 
-function applyView({ animate = false } = {}) {
-  world.style.transition = animate ? 'transform 0.32s cubic-bezier(0.2, 0.8, 0.2, 1)' : '';
+// The completion wave's lens is drawn by the app over a still picture of the canvas, so it is
+// only right while the canvas holds still. `lensUntil` is when the current lens ends, and
+// `glidingUntil` is when an animated move of the view will have settled.
+let lensUntil = 0;
+let glidingUntil = 0;
+
+// Anything that moves a card on screen calls this, so the app drops the lens at once. The
+// card's own halo is part of the card and simply moves with it.
+function canvasMoved() {
+  if (performance.now() >= lensUntil) return;
+  lensUntil = 0;
+  post({ type: 'waveMoved' });
+}
+
+// Lights the halo on a finished diagram's card, and tells the app where that card is so it
+// can sweep the lens over it. No frame is given while the view is still gliding.
+function beginWave(panel) {
+  const old = panel.diagram.querySelector(':scope > .halo');
+  if (old) old.remove();
+  const halo = document.createElement('span');
+  halo.className = 'halo';
+  halo.addEventListener('animationend', () => halo.remove());
+  panel.diagram.append(halo);
+  if (performance.now() < glidingUntil || panel.data.collapsed) return null;
+  lensUntil = performance.now() + 1400;
+  return frameOfCard(panel).frame;
+}
+
+function applyView({ animate = false, ms = 320 } = {}) {
+  canvasMoved();
+  if (animate) glidingUntil = performance.now() + ms + 40;
+  // A long move (framing an input as its diagrams fly) rides the same spring they do.
+  const curve = ms > 400 ? SPRING : 'cubic-bezier(0.2, 0.8, 0.2, 1)';
+  world.style.transition = animate ? `transform ${ms}ms ${curve}` : '';
+  // The dot grid travels with the canvas instead of jumping to where it will end up.
+  viewport.style.transition = animate ? `background-size ${ms}ms ${curve}, background-position ${ms}ms ${curve}` : '';
   world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.k})`;
   const step = 24 * view.k * (view.k < 0.5 ? 2 : 1);
   viewport.style.backgroundSize = `${step}px ${step}px`;
@@ -1016,6 +1189,23 @@ function fit({ animate = true } = {}) {
   view.x = LEFT_INSET + pad + (width - (bounds.x1 - bounds.x0) * k) / 2 - bounds.x0 * k;
   view.y = TOP_INSET + pad + Math.max(0, (height - (bounds.y1 - bounds.y0) * k) / 2) - bounds.y0 * k;
   applyView({ animate });
+}
+
+// Moves the canvas so one input and everything drawn from it is in view: as large as fits,
+// up to actual size, and centred. Used when an input changes size under the person's hands.
+function frameBlock(block) {
+  const width = block.el.offsetWidth;
+  const height = block.el.offsetHeight;
+  if (!width || !height) return;
+  const pad = 48;
+  const roomX = window.innerWidth - LEFT_INSET - pad * 2;
+  const roomY = window.innerHeight - TOP_INSET - pad * 2;
+  const k = Math.min(1, Math.max(MIN_ZOOM, Math.min(roomX / width, roomY / height)));
+  autoFraming = false;
+  view.k = k;
+  view.x = LEFT_INSET + pad + Math.max(0, (roomX - width * k) / 2) - block.data.x * k;
+  view.y = TOP_INSET + pad + Math.max(0, (roomY - height * k) / 2) - block.data.y * k;
+  applyView({ animate: !still(), ms: MORPH_MS });
 }
 
 function reveal(block) {
@@ -1071,6 +1261,20 @@ viewport.addEventListener('pointerdown', (event) => {
   window.addEventListener('pointermove', move);
   window.addEventListener('pointerup', end);
 });
+
+// A ring spreading from where the canvas was asked for something.
+function ripple(x, y) {
+  if (still()) return;
+  const ring = document.createElement('div');
+  ring.className = 'ripple';
+  ring.style.left = `${x}px`;
+  ring.style.top = `${y}px`;
+  world.appendChild(ring);
+  ring.animate([
+    { opacity: 0.55, transform: 'translate(-50%, -50%) scale(0.2)' },
+    { opacity: 0, transform: 'translate(-50%, -50%) scale(1)' },
+  ], { duration: 620, easing: 'cubic-bezier(0.2, 0.7, 0.2, 1)' }).finished.then(() => ring.remove(), () => ring.remove());
+}
 
 viewport.addEventListener('dblclick', (event) => {
   if (event.target !== viewport && event.target !== world) return;
@@ -1134,6 +1338,9 @@ const handlers = {
   },
   addBlock({ block: data, focus }) {
     const block = addBlock(data);
+    // A new input grows out of the spot it was asked for.
+    arrive(block.el, { from: 'scale(0.86)' });
+    ripple(data.x, data.y);
     if (focus) {
       select(data.id);
       reveal(block);
@@ -1141,14 +1348,27 @@ const handlers = {
     }
   },
   removeBlock({ id }) {
-    removeBlock(id);
-  },
-  addPanel({ id, panel }) {
     const block = blocks.get(id);
-    if (block) addPanel(block, panel);
+    if (block) depart(block.el, () => removeBlock(id));
   },
-  removePanel({ panel }) {
-    removePanel(panel);
+  addPanel({ id, panel: data }) {
+    const block = blocks.get(id);
+    if (!block) return;
+    const before = block.el.isConnected ? measureLayout(block) : null;
+    const panel = addPanel(block, data);
+    drawRail(block);
+    if (before) glide(block, before);
+    arrive(panel.diagram, { from: 'translateX(-28px) scale(0.94)' });
+  },
+  removePanel({ panel: id }) {
+    const panel = panels.get(id);
+    if (!panel) return;
+    depart(panel.diagram, () => {
+      const { block } = panel;
+      const before = measureLayout(block);
+      removePanel(id);
+      glide(block, before);
+    });
   },
   // `preview` is a partial drawing still streaming in; it is shown but not kept.
   setDiagram({ panel: id, source, title, preview }) {
@@ -1229,6 +1449,39 @@ window.Delineate = {
   receive(message) {
     handlers[message.type]?.(message);
   },
+  // Starts the completion wave on a panel: lights its halo and returns its frame for the lens.
+  beginWave(id) {
+    const panel = panels.get(id);
+    return panel ? beginWave(panel) : null;
+  },
+  // Whether the canvas has held still since the lens was asked for.
+  waveHolds() { return performance.now() < lensUntil; },
+  // Test hook: every control in the canvas with the pointer its style gives it.
+  cursorAudit() {
+    const want = { button: 'pointer', '.editor': 'text', '.card-head': 'grab', '.panel:not(.collapsed) .diagram': 'grab', '.panel.collapsed .diagram': 'pointer', '.mock:not(.live) .mock-veil': 'pointer' };
+    const wrong = [];
+    let seen = 0;
+    for (const [selector, cursor] of Object.entries(want)) {
+      for (const el of document.querySelectorAll(selector)) {
+        seen += 1;
+        const got = getComputedStyle(el).cursor;
+        if (got !== cursor) wrong.push(`${selector} ${el.className}: ${got}`);
+      }
+    }
+    return { seen, wrong };
+  },
+  // Test hook: move the mouse onto the first element matching a selector.
+  hover(selector) {
+    const el = document.querySelector(selector);
+    if (!el) return false;
+    el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }));
+    return true;
+  },
+  // Test hook: the card frame the completion wave would use for a panel.
+  cardFrame(id) {
+    const panel = panels.get(id);
+    return panel ? frameOfCard(panel).frame : null;
+  },
   // Where a copy of this block should go: right under it, or under everything if that is taken.
   spotBelow(id) {
     const block = blocks.get(id);
@@ -1251,6 +1504,8 @@ window.Delineate = {
   // State for the end-to-end test hook.
   debugState() {
     return {
+      leftInset: LEFT_INSET,
+      zoom: Math.round(view.k * 100) / 100,
       view: { ...view },
       bounds: contentBounds(),
       window: [window.innerWidth, window.innerHeight],

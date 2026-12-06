@@ -13,6 +13,10 @@ struct DelineateApp: App {
         }
         .defaultSize(width: 1280, height: 820)
         .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings\u{2026}") { model.showingSettings.toggle() }
+                    .keyboardShortcut(",")
+            }
             CommandGroup(replacing: .newItem) {
                 Button("New Project") { model.newProject() }
                     .keyboardShortcut("n")
@@ -31,11 +35,6 @@ struct DelineateApp: App {
                     .keyboardShortcut("9")
                 Divider()
             }
-        }
-
-        Settings {
-            SettingsView()
-                .environment(model)
         }
     }
 }

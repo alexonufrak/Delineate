@@ -14,6 +14,13 @@ final class AppSettings {
         ("medium", "Balanced"),
         ("high", "Thorough"),
     ]
+    /// How long the app waits after the last keystroke before redrawing.
+    static let paces: [(id: String, name: String, pause: Duration)] = [
+        ("quick", "Quick", .milliseconds(400)),
+        ("normal", "Normal", .milliseconds(650)),
+        ("relaxed", "Relaxed", .milliseconds(1400)),
+    ]
+    static let sidebarWidths: ClosedRange<Double> = 180...380
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -22,6 +29,14 @@ final class AppSettings {
     /// Optional path to the `claude` binary, for installs in unusual places.
     var claudePath: String { didSet { defaults.set(claudePath, forKey: "claudePath") } }
     var lastProjectID: String? { didSet { defaults.set(lastProjectID, forKey: "lastProjectID") } }
+    var pace: String { didSet { defaults.set(pace, forKey: "pace") } }
+    /// "system", "light" or "dark".
+    var appearance: String { didSet { defaults.set(appearance, forKey: "appearance") } }
+    /// The wave that crosses the canvas when Claude finishes a first drawing or a prototype.
+    var completionWave: Bool { didSet { defaults.set(completionWave, forKey: "completionWave") } }
+    var sidebarWidth: Double { didSet { defaults.set(sidebarWidth, forKey: "sidebarWidth") } }
+
+    var typingPause: Duration { Self.paces.first { $0.id == pace }?.pause ?? .milliseconds(650) }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -29,5 +44,10 @@ final class AppSettings {
         effort = defaults.string(forKey: "effort") ?? Self.efforts[0].id
         claudePath = defaults.string(forKey: "claudePath") ?? ""
         lastProjectID = defaults.string(forKey: "lastProjectID")
+        pace = defaults.string(forKey: "pace") ?? "normal"
+        appearance = defaults.string(forKey: "appearance") ?? "system"
+        completionWave = defaults.object(forKey: "completionWave") as? Bool ?? true
+        let width = defaults.double(forKey: "sidebarWidth")
+        sidebarWidth = Self.sidebarWidths.contains(width) ? width : 224
     }
 }

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import WebKit
 
 /// Environment-driven hooks for exercising the real app end to end from a script.
@@ -45,8 +46,55 @@ enum DebugHooks {
             // that many milliseconds into the animation.
             if let motion = environment["DELINEATE_MOTION"]?.split(separator: ":"), motion.count == 2,
                let wait = Int(motion[1]), let first = model.selectedProject?.blocks.first {
-                model.canvas.send("collapseAll", ["id": first.id.uuidString, "collapsed": motion[0] == "tuck"])
+                if motion[0] == "wave" {
+                    // Play the completion wave on the last diagram of the first input, and also
+                    // draw one frame of it to a file, laid over the canvas the way the app shows it.
+                    let bounds = model.canvas.webView.bounds
+                    let panelID = first.panels.last?.id.uuidString ?? ""
+                    model.sendWave(onPanel: panelID)
+                    let frame = await model.canvas.call("return window.Delineate.cardFrame(id)", arguments: ["id": panelID])
+                    if let card = CompletionWave.Card(frame),
+                       let image = try? await model.canvas.webView.takeSnapshot(configuration: nil) {
+                        let still = CompletionWave(image: image, card: card, started: .now)
+                        let picture = ZStack {
+                            Image(nsImage: image).resizable().frame(width: bounds.width, height: bounds.height)
+                            CompletionWaveFrame(wave: still, size: bounds.size, elapsed: Double(wait) / 1000)
+                        }
+                        let renderer = ImageRenderer(content: picture)
+                        renderer.scale = 2
+                        if let cg = renderer.cgImage {
+                            try? NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])?
+                                .write(to: URL(fileURLWithPath: path + ".wave.png"))
+                        }
+                    }
+                } else if motion[0] == "building" {
+                    // Show every diagram of the first input as being worked on.
+                    for panel in first.panels { model.canvas.send("setStatus", ["panel": panel.id.uuidString, "status": "working"]) }
+                } else {
+                    model.canvas.send("collapseAll", ["id": first.id.uuidString, "collapsed": motion[0] == "tuck"])
+                }
                 try? await Task.sleep(for: .milliseconds(wait))
+            }
+            var sidebarAt: [String: Double] = [:]
+            if environment["DELINEATE_SIDEBAR_TEST"] != nil {
+                // Drive the sidebar width the way its resize handle does, and see what the canvas is told.
+                let saved = model.settings.sidebarWidth
+                for width in [200.0, 320.0] {
+                    model.settings.sidebarWidth = width
+                    try? await Task.sleep(for: .milliseconds(700))
+                    sidebarAt["\(Int(width))"] = model.sidebarInset
+                }
+                model.settings.sidebarWidth = saved
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            if environment["DELINEATE_SETTINGS"] != nil {
+                model.showingSettings = true
+                try? await Task.sleep(for: .milliseconds(900))
+            }
+            if let windowPath = environment["DELINEATE_WINDOW_SHOT"], let view = model.canvas.webView.window?.contentView,
+               let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: windowPath))
             }
             await snapshot(model.canvas.webView, to: path)
             let report: [String: Any] = [
@@ -55,6 +103,8 @@ enum DebugHooks {
                 "webview": NSStringFromRect(model.canvas.webView.convert(model.canvas.webView.bounds, to: nil)),
                 "window": NSStringFromRect(model.canvas.webView.window?.frame ?? .zero),
                 "sidebarInset": model.sidebarInset,
+                "sidebarAt": sidebarAt,
+                "waveShowing": model.wave != nil,
                 "blocks": (model.selectedProject?.blocks ?? []).map { block in
                     ["text": block.text, "settled": model.isSettled(block.id),
                      "panels": block.panels.map { panel in
@@ -416,6 +466,66 @@ enum DebugHooks {
         check("diagrams are never laid out in view while they are drawn",
               pageState["everStray"] as? Int == 0 && pageState["looseSVG"] as? String == "hidden fixed -100000",
               "painted strays: \(pageState["everStray"] ?? "?"); a loose SVG is \(pageState["looseSVG"] ?? "?")")
+
+        // 16. Stacking or opening an input's diagrams moves the canvas to take the whole input in.
+        let framed = """
+            const block = document.querySelector('.block[data-id="' + id + '"]');
+            const r = block.getBoundingClientRect();
+            const s = window.Delineate.debugState();
+            const inside = r.left >= s.leftInset - 1 && r.top >= 63 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1;
+            return { inside, wide: Math.round(r.width), zoom: s.zoom };
+            """
+        var framings: [[String: Any]] = []
+        for _ in 0..<2 {
+            _ = await model.canvas.call("window.Delineate.debugPan(-900, 400); document.querySelector('.block[data-id=\"' + id + '\"] .stack-all').click()", arguments: ["id": first.uuidString])
+            try? await Task.sleep(for: .milliseconds(1100))
+            framings.append(await model.canvas.call(framed, arguments: ["id": first.uuidString]) as? [String: Any] ?? [:])
+        }
+        check("stacking or opening an input's diagrams brings the whole input into view",
+              framings.count == 2 && framings.allSatisfy { $0["inside"] as? Bool == true }
+                && (framings[0]["wide"] as? Int ?? 0) != (framings[1]["wide"] as? Int ?? 0),
+              "\(framings.map { "\($0["wide"] ?? "?") wide, inside \($0["inside"] ?? "?"), zoom \($0["zoom"] ?? "?")" })")
+
+        // 14. The completion wave belongs to its card: moving the canvas mid-wave drops the lens
+        // at once, and the edge glow goes with the card instead of staying behind on screen.
+        model.zoom("fit")
+        try? await Task.sleep(for: .milliseconds(700))
+        let wavePanel = (block(first)?.panels.first { $0.collapsed != true }?.id ?? panel).uuidString
+        let haloOffset = """
+            const card = document.querySelector('[data-panel="' + id + '"] .diagram') || [...document.querySelectorAll('.diagram')].find((d) => d.querySelector(':scope > .halo'));
+            const halo = card && card.querySelector(':scope > .halo');
+            if (!halo) return null;
+            const a = card.getBoundingClientRect(), b = halo.getBoundingClientRect();
+            return { off: Math.abs(a.left - b.left) + Math.abs(a.top - b.top) + Math.abs(a.width - b.width), left: a.left };
+            """
+        model.sendWave(onPanel: wavePanel)
+        var lensShown = false
+        for _ in 0..<12 where !lensShown {
+            try? await Task.sleep(for: .milliseconds(50))
+            lensShown = model.wave != nil
+        }
+        let haloBefore = await model.canvas.call(haloOffset, arguments: ["id": wavePanel]) as? [String: Any]
+        _ = await model.canvas.call("window.Delineate.debugPan(dx, 60)", arguments: ["dx": 140])
+        try? await Task.sleep(for: .milliseconds(120))
+        let lensAfter = model.wave != nil
+        let haloAfter = await model.canvas.call(haloOffset, arguments: ["id": wavePanel]) as? [String: Any]
+        let travelled = (haloAfter?["left"] as? Double ?? 0) - (haloBefore?["left"] as? Double ?? 0)
+        check("moving the canvas mid-wave drops the lens and the glow stays on its card",
+              lensShown && !lensAfter && (haloAfter?["off"] as? Double ?? 9) < 2 && travelled > 120,
+              "lens \(lensShown) then \(lensAfter); glow off its card by \(haloAfter?["off"] ?? "?"), moved \(travelled) with a 140 pan")
+
+        // 15. Pointers: every control in the canvas has the right one, and the app is told.
+        let audit = await model.canvas.call("return window.Delineate.cursorAudit()") as? [String: Any] ?? [:]
+        var told: [String] = []
+        for selector in [".editor", ".add-panel", ".card-head", "#viewport"] {
+            _ = await model.canvas.call("return window.Delineate.hover(s)", arguments: ["s": selector])
+            try? await Task.sleep(for: .milliseconds(60))
+            told.append(model.canvasPointer)
+        }
+        check("every canvas control has its pointer and the app shows it",
+              (audit["wrong"] as? [String])?.isEmpty == true && (audit["seen"] as? Int ?? 0) > 8
+                && told == ["text", "pointer", "grab", "default"],
+              "\(audit["seen"] ?? 0) controls, wrong: \(audit["wrong"] ?? "?"); app was told \(told)")
 
         // 9. Export.
         if let drawing = await model.canvas.call("return window.Delineate.exportSVG(id)", arguments: ["id": panel.uuidString]) as? [String: Any] {

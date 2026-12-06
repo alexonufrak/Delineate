@@ -1,0 +1,126 @@
+# Delineate: rules for working on this project
+
+Delineate is a native SwiftUI shell (sidebar, top bar, settings, zoom control) around one web
+canvas (`Web/src`, bundled into `Delineate/Resources/canvas`). The rules below are the ones that
+are easy to break without noticing. Keep them current: when a rule changes, change it here in
+the same commit.
+
+## Motion
+
+The bar is "someone clearly cared", not "it has animations".
+
+1. **Things travel, they don't swap.** If an element is the same thing before and after (a
+   diagram becoming its thumbnail, a neighbour making room), it moves and resizes from the old
+   state to the new one. Fading one thing out and another in is only for things that really
+   are different. The model example is tucking a diagram into the stack (`fly` in `main.js`):
+   the frame shrinks and travels while the drawing inside scales with it, and the real
+   thumbnail takes over only once the two match.
+2. **Springs, not curves.** Movement and resizing use springs with a little overshoot. Use the
+   shared ones and don't invent durations inline.
+   - Native: `Motion.settle` (place and size), `Motion.snap` (click and hover response),
+     `Motion.smooth` (quiet fades), all in `ContentView.swift`.
+   - Canvas: `SPRING` and `BOUNCE` in `main.js`, sampled into CSS `linear()` so they match.
+3. **Everything that makes room glides.** When something is added, removed, tucked or opened,
+   measure the neighbours first (`measureLayout`) and glide them to their new places (`glide`).
+   Nothing jumps.
+4. **Arrivals grow from where they were asked for; departures are quick.** New inputs and
+   diagrams use `arrive` (about 450ms, bouncy). Removals use `depart` (about 170ms, ease-in).
+   Leaving is always faster than arriving.
+5. **Every press is acknowledged.** Buttons give under the pointer (CSS `button:active`,
+   `PressableStyle` in SwiftUI). A toggle that changes state confirms it (`pop`, or a symbol
+   bounce).
+6. **Interruptible.** Before starting a move, finish whatever is still in flight on the same
+   element, so positions are measured at rest. Never queue animations.
+7. **Working states are quiet; finishing is the moment.** A diagram being drawn shows the ring
+   spinner and a sweep along its top edge. A project working in the background shimmers its
+   own name in the sidebar (`WorkingText`); there is no icon or spinner there. When Claude
+   finishes a first drawing or a prototype, the completion wave plays on that diagram's card
+   and nowhere else: a front sweeps down the card, bending what it passes like a lens and
+   splitting its colours (`CompletionWave.metal`, `CompletionWaveView`), and the card's edges
+   glow behind it and fade (`.halo` in the canvas page). The lens is drawn by the app over a
+   still picture of the canvas, so it is dropped the moment the canvas moves (`canvasMoved`);
+   anything that outlasts a gesture, like the glow, must be an element of the card itself so
+   it pans, zooms and drags with it. An effect belongs to the thing it is about, so it starts on that
+   card, never from the middle of the canvas or across unrelated diagrams. It never plays for an
+   ordinary redraw while typing, and never while something is still in progress.
+8. **Motion is cheap or it goes.** Animate `transform`, `opacity`, `translate` and `scale`.
+   Layout properties are animated only on the single flying copy during a tuck. Full-window effects
+   run on the GPU as a shader, never as a CSS or SVG filter.
+9. **Reduce Motion is honoured everywhere.** `still()` on the canvas and `Motion.reduced`
+   natively. With it on, changes are instant or a plain fade.
+10. **Stagger groups.** Several things moving for the same reason leave 60ms apart
+    (`STAGGER_MS`), never all at once and never slower than that.
+
+## Liquid Glass
+
+- Native chrome uses the system material: the sidebar, toolbar items, the zoom control, the
+  notice banner and the settings cards (`glassEffect`). Don't draw a background behind the
+  toolbar; its items float over the canvas.
+- The canvas fills the whole window, under the toolbar and the sidebar, so the glass always has
+  real content beneath it. The page is told the sidebar's width (`insets`) and keeps its own
+  contents clear of it. Anything that positions things on the canvas must use `LEFT_INSET` and
+  `TOP_INSET`.
+- A SwiftUI shader cannot reach inside the web view. Effects that distort the canvas run on a
+  snapshot of it laid exactly on top, opaque only where the effect is (see the completion wave).
+- A web page cannot use the system's glass. The input card and the round canvas buttons use a
+  matched material in CSS (`--glass`, a blurred saturated backdrop, a bright top edge). Diagrams
+  stay solid so their content is legible.
+
+### Controls on a card
+
+Every control on a card is glass and follows the same rules (`canvas.css`, "Controls on a card"):
+
+- A card's actions share one capsule (`.actions`); the type chip is a capsule of its own; the
+  add and stack-all buttons are round glass floating beside the last diagram. Do not add a
+  loose icon button to a card, put it in the capsule.
+- Controls are always visible, quiet at rest and full once the card has the pointer, is
+  selected, or holds keyboard focus. Nothing is hidden until hover.
+- The target is larger than the mark, and keyboard focus draws a ring (`:focus-visible`).
+- Each has a short label (`data-tip`, set with `tip()`) that appears after a moment's hover,
+  and a full description in `aria-label`. Do not use `title`.
+- An input that has floated away from its place uses nearly solid glass, so its text stays
+  readable over whatever is drawn underneath.
+
+## Cursors
+
+A cursor says what will happen: a pointing hand on anything that acts when clicked (every
+`button`, a thumbnail in the stack, `pointerStyle(.link)` natively), an I-beam in the editor, an
+open hand on what can be dragged (an input's header, a diagram), a closed hand while dragging or
+panning, and the column-resize cursor on the sidebar's edge.
+
+In the canvas, `canvas.css` decides the cursor and nothing else does. The page reports the
+computed cursor under the mouse (`trackCursor`, and the shim inside a running prototype), and
+the app shows it with `pointerStyle` (`CanvasPointer`), because SwiftUI owns the pointer over
+the whole window. So a new canvas control only needs the right `cursor` in CSS; a new native
+control needs its own `pointerStyle`. The scripted run audits both halves.
+
+## Layout rules on the canvas
+
+- An input and its diagrams move as one block. Don't add a way to detach them.
+- Connectors run from the input to each diagram, never from one diagram to the next.
+- The input follows the view only inside its own block, is never larger on screen than it is at
+  100% zoom, and never covers its own stack (the stack travels with it).
+- Mermaid must never lay anything out where it can be seen (`renderOffscreen`, and the
+  `body > svg` rule in `canvas.css`).
+
+- When an input changes size under the person's hands (its diagrams are stacked or opened, one
+  or all), the canvas moves to take the whole input in (`frameBlock`): as large as fits, up to
+  actual size, centred, on the same spring as the diagrams in flight. Loading a saved canvas
+  never moves the view.
+
+## Mockups
+
+Prototype HTML is written by Claude and is untrusted. It runs in a sandboxed frame with a
+content policy, cannot navigate, and cannot reach the app bridge (`CanvasBridge` accepts messages
+from the main frame only). Keep all four.
+
+## Checking your work
+
+- Building needs Xcode's Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`).
+- `xcodebuild ... test` runs the unit tests.
+- `DELINEATE_SCRIPT=<path>` runs the real app through its main paths with live Claude calls and
+  writes pass/fail checks. Add a check for any behaviour you add. Launch test runs with
+  `open -g` so they don't appear over someone's work, and always with `DELINEATE_DATA_DIR`.
+- `DELINEATE_MOTION=tuck:300` (or `open:`, `wave:`) captures an animation part-way through;
+  `wave:` also writes one rendered frame of the completion wave beside the snapshot.
+  Look at a mid-flight frame before calling an animation done.
