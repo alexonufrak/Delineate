@@ -98,7 +98,7 @@ The model, effort level, and the path to `claude` are in Settings (⌘,).
 ```sh
 cd Web
 npm install
-npm run build     # writes bundle.js, index.html and canvas.css into Delineate/Resources/canvas
+npm run build     # writes bundle.js, index.html, canvas.css and THIRD-PARTY-NOTICES.txt into Delineate/Resources/canvas
 ```
 
 The built bundle is checked in, so the app builds without Node.
@@ -116,3 +116,17 @@ open -n build/Build/Products/Debug/Delineate.app \
   --env DELINEATE_SNAPSHOT=/tmp/delineate-test/shot.png \
   --env DELINEATE_SNAPSHOT_AFTER=15 --env DELINEATE_QUIT=1
 ```
+
+## License
+
+Delineate is source-available under the [Functional Source License, Version 1.1, MIT Future License](LICENSE.md) (FSL-1.1-MIT).
+
+- You may use it, change it and share it for any purpose, including at work, except to offer it to others as a commercial product or service that competes with Delineate.
+- Each version also becomes available under the MIT license two years after it is published.
+- The license does not cover the Delineate name or icon.
+
+The canvas bundles open source packages (Mermaid, ProseMirror, the ELK layout engine and what they depend on). Their licenses are in [THIRD-PARTY-NOTICES.txt](Delineate/Resources/canvas/THIRD-PARTY-NOTICES.txt), which ships inside the app and is regenerated on every canvas build.
+
+## Contributing
+
+Issues and ideas are welcome. Pull requests are not being accepted for now, so that the project stays under a single copyright.

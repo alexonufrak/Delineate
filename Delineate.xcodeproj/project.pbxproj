@@ -17,6 +17,7 @@
 		527AA2022722DE5349C948EE /* DebugHooks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83A4E3A59A189B4FA23D1A4A /* DebugHooks.swift */; };
 		847B93B36CB35E5C92B920FD /* DelineateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE27A31DDA5BAA3EF7027659 /* DelineateTests.swift */; };
 		8A66277228E6D7C4BEC65773 /* Readiness.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D9473AF306D5F037D00275A /* Readiness.swift */; };
+		8F801CA880DF74B32B0C1DB8 /* LICENSE.md in Resources */ = {isa = PBXBuildFile; fileRef = AB5BDC49485E2F61E4BD4A6F /* LICENSE.md */; };
 		91EACF5467BF5175989C7670 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E375B2152AB311662B70F4C /* ContentView.swift */; };
 		9FD9B074E29AEAEBF5AE326E /* MockupPrompt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FF78D0C0F6C8715EB282EB5 /* MockupPrompt.swift */; };
 		A334CE4954316E4F555F7FEA /* CanvasBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 807B68579DFD8F9C81CC260F /* CanvasBridge.swift */; };
@@ -57,6 +58,7 @@
 		8B231FD86A89ACD30FC63ADD /* ProjectStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectStore.swift; sourceTree = "<group>"; };
 		9D50EB7F5FC8ADE2FD609AFD /* SettingsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsPage.swift; sourceTree = "<group>"; };
 		A65A38A2AF0E4118F30AEECE /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		AB5BDC49485E2F61E4BD4A6F /* LICENSE.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = LICENSE.md; sourceTree = "<group>"; };
 		AF4EB49A7117D439F4CC8773 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BE27A31DDA5BAA3EF7027659 /* DelineateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DelineateTests.swift; sourceTree = "<group>"; };
 		E8D058A5B5A8795304F63311 /* DelineateTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DelineateTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -67,6 +69,7 @@
 		2DF827718D5F85568396F9DB = {
 			isa = PBXGroup;
 			children = (
+				AB5BDC49485E2F61E4BD4A6F /* LICENSE.md */,
 				B497AC96F7BC7DE5A19DC306 /* Delineate */,
 				9689729ED4FF8EBCE5EE6EC1 /* DelineateTests */,
 				EA9CECAAD86273F6AA328EFE /* Products */,
@@ -214,6 +217,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				47CDB9CCAAFC92102D9C774E /* Assets.xcassets in Resources */,
+				8F801CA880DF74B32B0C1DB8 /* LICENSE.md in Resources */,
 				41A76BFAA6B7A938265C2C17 /* canvas in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

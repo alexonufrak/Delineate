@@ -3,8 +3,9 @@
   "private": true,
   "version": "1.0.0",
   "description": "Canvas and diagram renderer bundled into the Delineate Mac app",
+  "license": "FSL-1.1-MIT",
   "scripts": {
-    "build": "esbuild src/main.js --bundle --format=iife --minify --target=safari17 --outfile=../Delineate/Resources/canvas/bundle.js && cp src/index.html src/canvas.css ../Delineate/Resources/canvas/"
+    "build": "esbuild src/main.js --bundle --format=iife --minify --target=safari17 --outfile=../Delineate/Resources/canvas/bundle.js --metafile=.bundle-meta.json && node notices.mjs .bundle-meta.json ../Delineate/Resources/canvas/THIRD-PARTY-NOTICES.txt && cp src/index.html src/canvas.css ../Delineate/Resources/canvas/"
   },
   "dependencies": {
     "@mermaid-js/layout-elk": "^1.0.2",

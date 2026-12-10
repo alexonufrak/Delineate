@@ -6,3 +6,4 @@ DerivedData/
 xcuserdata/
 Web/node_modules/
 .claude/
+Web/.bundle-meta.json

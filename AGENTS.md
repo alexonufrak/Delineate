@@ -186,6 +186,22 @@ Prototype HTML is written by Claude and is untrusted. It runs in a sandboxed fra
 content policy, cannot navigate, and cannot reach the app bridge (`CanvasBridge` accepts messages
 from the main frame only). Keep all four.
 
+## Licensing
+
+- Delineate's own code is under FSL-1.1-MIT (`LICENSE.md`): free for any use except selling a
+  competing product, and MIT two years after each version is published. It is
+  source-available, not open source; don't describe it as open source anywhere.
+- The project stays under one copyright so it can be relicensed or sold later. Don't copy in
+  outside code, and don't merge an outside contribution without a signed agreement that
+  allows relicensing.
+- `THIRD-PARTY-NOTICES.txt` beside the bundle is written by `Web/notices.mjs` on every
+  `npm run build`, from what esbuild actually bundled. Never edit it by hand. It ships inside
+  the app, as does `LICENSE.md`.
+- After adding or updating a web dependency, read the licence counts the build prints. MIT,
+  ISC, BSD and Apache-2.0 are fine. Anything else (GPL, AGPL, a non-commercial or
+  source-available licence) needs a decision before it is bundled. A package that offers a
+  choice of licences gets an entry in `ELECTED` in `notices.mjs`.
+
 ## Checking your work
 
 - Building needs Xcode's Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`).

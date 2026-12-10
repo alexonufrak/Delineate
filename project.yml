@@ -23,6 +23,9 @@ targets:
       - path: Delineate/Resources/canvas
         type: folder
         buildPhase: resources
+      # The licence travels inside the app, beside the third-party notices in the canvas folder.
+      - path: LICENSE.md
+        buildPhase: resources
     info:
       path: Delineate/Info.plist
       properties:
