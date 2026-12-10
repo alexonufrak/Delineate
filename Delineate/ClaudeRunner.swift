@@ -104,6 +104,43 @@ nonisolated enum ClaudeRunner {
         ]
     }
 
+    /// The options every draw passes. An install that doesn't list all of them can't draw,
+    /// which is how Delineate tells that Claude Code is too old (see `Readiness`). Read from
+    /// `arguments(for:)` itself, so the two can't drift apart.
+    static var requiredOptions: [String] {
+        let sample = DiagramRequest(
+            notes: "", kind: .auto, previousSource: nil, repairError: nil,
+            model: "", effort: "", executable: URL(fileURLWithPath: "/")
+        )
+        return arguments(for: sample).filter { $0.hasPrefix("--") }
+    }
+
+    /// Asks `claude` a short question (`--help`, `auth status`) and returns everything it
+    /// printed, or nil if it couldn't be run or didn't answer in time. Blocks until then, so
+    /// call it off the main thread.
+    static func ask(_ executable: URL, _ arguments: [String], timeout: TimeInterval = 10) -> String? {
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = executable
+        process.arguments = arguments
+        // Both streams: some answers arrive on standard error (a signed-out `auth status` does).
+        process.standardOutput = pipe
+        process.standardError = pipe
+        process.standardInput = FileHandle.nullDevice
+        process.currentDirectoryURL = workingDirectory()
+        process.environment = environment(for: executable)
+        guard (try? process.run()) != nil else { return nil }
+
+        let box = ProcessBox(process)
+        let watchdog = DispatchWorkItem { box.terminate() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: watchdog)
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        watchdog.cancel()
+        guard process.terminationReason == .exit else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     static func stream(_ request: DiagramRequest) -> AsyncThrowingStream<ClaudeEvent, Error> {
         AsyncThrowingStream { continuation in
             let process = Process()

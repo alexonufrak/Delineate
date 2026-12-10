@@ -18,7 +18,7 @@ A Mac app that turns what you write into diagrams, live. Type an outline of step
 
 ## Settings, sidebar and motion
 
-- **Settings** open inside the main window, over the blurred canvas: the gear at the bottom of the sidebar, or ⌘,. Model, effort, how long to wait before redrawing, light or dark, and where Claude Code lives. Done, Escape or picking a project closes them.
+- **Settings** open inside the main window, over the blurred canvas: the gear at the bottom of the sidebar, or ⌘,. Model, effort, how long to wait before redrawing, light or dark, and whether Claude Code is ready (found, recent enough, signed in), with a field for its location if it lives somewhere unusual. Done, Escape or picking a project closes them.
 - **Sidebar.** Drag its edge to resize; the edge lights up under the pointer. A project that is being drawn shimmers its name.
 - **Completion wave.** When Claude finishes a first drawing or a prototype, a wave of colour sweeps down that diagram's card, bending and colour-splitting what it passes, and its edges glow for a moment. It can be turned off in Settings.
 - **Motion and glass** follow the rules in `AGENTS.md`.
@@ -54,6 +54,14 @@ Pasted text keeps its indentation and list markers.
 
 - macOS 26 or later, Xcode 26 or later (the interface uses Liquid Glass).
 - [Claude Code](https://code.claude.com) installed and signed in (`claude auth login`). Delineate uses your existing Claude subscription through the CLI, so there is no API key to manage.
+
+### The readiness check
+
+There is no setup screen. At launch Delineate asks Claude Code three things: is it on this Mac, is it recent enough, and is it signed in. When all three pass, nothing is shown.
+
+When one fails, a card over the canvas names that one thing and gives the Terminal command that fixes it (`curl -fsSL https://claude.ai/install.sh | bash`, `claude update` or `claude auth login`). Delineate checks again each time it comes back to the front, and the card closes itself once the check passes. The card can be closed with the problem still there; it returns if a draw then fails for that reason. Settings lists all three checks with what was found.
+
+"Recent enough" is not a version number: Delineate reads `claude --help` and looks for every option a draw passes, so an install is too old exactly when it lacks one of them.
 
 ## Build and run
 
@@ -96,6 +104,8 @@ npm run build     # writes bundle.js, index.html and canvas.css into Delineate/R
 The built bundle is checked in, so the app builds without Node.
 
 ## Testing the real app from a script
+
+`DELINEATE_READINESS=notInstalled` (or `outdated`, `notSignedIn`, `ready`) stages what the readiness check finds, to look at the setup card on a Mac where Claude Code is fine.
 
 Debug builds read a few environment variables (see `DebugHooks.swift`) that type into an input, wait, and write a PNG of the canvas plus a JSON status file:
 

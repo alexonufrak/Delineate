@@ -28,6 +28,13 @@ struct DrawKey: Hashable {
     var kind: DiagramKind
 }
 
+/// What the setup card over the canvas is saying.
+enum SetupState: Equatable {
+    case problem(Readiness.Problem)
+    /// Shown for a moment once the problem is gone, so fixing it is acknowledged.
+    case ready
+}
+
 /// Ties the pieces together: the project store, the canvas page, and the Claude calls.
 @Observable
 final class AppModel {
@@ -57,6 +64,24 @@ final class AppModel {
     /// A problem the person has to fix outside the canvas, such as Claude Code not being signed in.
     var notice: String?
     private(set) var statuses: [DrawKey: BlockStatus] = [:]
+
+    /// Whether this Mac can draw: Claude Code found, recent enough, signed in. Nil until the
+    /// first check comes back.
+    private(set) var readiness: Readiness?
+    /// True while Claude Code is being asked.
+    private(set) var checkingReadiness = false
+    /// The setup card, while there is something to fix or it has just been fixed.
+    private(set) var setup: SetupState?
+    /// How the app asks whether Claude Code is ready, given the location typed into Settings.
+    /// Replaceable so tests and the scripted run can stage each answer.
+    @ObservationIgnored var probe: @Sendable (String) -> Readiness
+    /// The check in flight, if any.
+    @ObservationIgnored private(set) var readinessCheck: Task<Void, Never>?
+    /// The person closed the setup card without fixing the problem. It stays away until a
+    /// draw fails, which is worth saying again.
+    @ObservationIgnored private var setupDismissed = false
+    /// What the banner should say if the next check finds nothing wrong.
+    @ObservationIgnored private var noticeIfReady: String?
     /// How many times Claude has been asked for a diagram since launch.
     @ObservationIgnored private(set) var requestCount = 0
 
@@ -75,9 +100,14 @@ final class AppModel {
         var isRepair: Bool
     }
 
-    init(store: ProjectStore = ProjectStore(directory: ProjectStore.defaultDirectory), settings: AppSettings = AppSettings()) {
+    init(
+        store: ProjectStore = ProjectStore(directory: ProjectStore.defaultDirectory),
+        settings: AppSettings = AppSettings(),
+        probe: @escaping @Sendable (String) -> Readiness = { Readiness.check(override: $0) }
+    ) {
         self.store = store
         self.settings = settings
+        self.probe = probe
         canvas.onMessage = { [weak self] message in self?.receive(message) }
 
         if store.projects.isEmpty {
@@ -85,6 +115,7 @@ final class AppModel {
         }
         let last = settings.lastProjectID.flatMap(UUID.init(uuidString:))
         selectedProjectID = store.project(last)?.id ?? store.projects.first?.id
+        checkReadiness()
     }
 
     var selectedProject: Project? { store.project(selectedProjectID) }
@@ -102,6 +133,65 @@ final class AppModel {
     func isDrawing(_ project: Project) -> Bool {
         let blocks = Set(project.blocks.map(\.id))
         return statuses.contains { blocks.contains($0.key.block) && $0.value == .working }
+    }
+
+    // MARK: Readiness
+
+    /// Asks Claude Code whether it can draw, and shows the setup card if it can't. Runs at
+    /// launch, when the app comes back to the front with a problem outstanding, when the
+    /// location in Settings changes, and when a draw fails for want of Claude Code.
+    /// - Parameters:
+    ///   - reopening: show the card even if the person closed it earlier.
+    ///   - fallback: what the banner should say if the check finds nothing wrong, for a
+    ///     failure the check can't see.
+    func checkReadiness(reopening: Bool = false, otherwise fallback: String? = nil) {
+        if reopening { setupDismissed = false }
+        if let fallback { noticeIfReady = fallback }
+        readinessCheck?.cancel()
+        checkingReadiness = true
+        let probe = probe
+        let location = settings.claudePath
+        readinessCheck = Task { [weak self] in
+            let result = await Task.detached { probe(location) }.value
+            guard let self, !Task.isCancelled else { return }
+            self.checkingReadiness = false
+            self.apply(result)
+        }
+    }
+
+    private func apply(_ result: Readiness) {
+        readiness = result
+        let fallback = noticeIfReady
+        noticeIfReady = nil
+
+        if let problem = result.problem {
+            // The card says it better than the banner would.
+            notice = nil
+            if !setupDismissed { setup = .problem(problem) }
+            return
+        }
+
+        setupDismissed = false
+        if let fallback { notice = fallback }
+        guard case .problem = setup else { return }
+        setup = .ready
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1400))
+            if self?.setup == .ready { self?.setup = nil }
+        }
+    }
+
+    /// Closes the setup card with the problem still there.
+    func dismissSetup() {
+        setupDismissed = true
+        setup = nil
+    }
+
+    /// A draw failed because Claude Code is missing or signed out. The setup card explains it
+    /// when the check agrees. When the check sees nothing wrong (a sign-in it can't read,
+    /// say), the banner carries the message instead.
+    private func claudeUnavailable(_ error: ClaudeError) {
+        checkReadiness(reopening: true, otherwise: error.errorDescription)
     }
 
     // MARK: Projects
@@ -355,8 +445,8 @@ final class AppModel {
         }
 
         guard let executable = ClaudeRunner.locate(override: settings.claudePath) else {
-            notice = ClaudeError.notInstalled.errorDescription
             setStatus(.error("Claude Code wasn't found."), for: key, in: projectID)
+            claudeUnavailable(.notInstalled)
             return
         }
 
@@ -393,6 +483,8 @@ final class AppModel {
 
                     case .finished(let result):
                         self.notice = nil
+                        // A drawing that arrives proves Claude Code works, whatever the check thought.
+                        if case .problem = self.setup { self.dismissSetup() }
                         let pending = PendingDiagram(projectID: projectID, result: result, digest: digest, isRepair: failed != nil)
                         if self.selectedProjectID == projectID {
                             // The canvas reports back whether the source actually renders.
@@ -409,7 +501,7 @@ final class AppModel {
                 guard let self, !Task.isCancelled else { return }
                 let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 if let claudeError = error as? ClaudeError, claudeError == .notSignedIn || claudeError == .notInstalled {
-                    self.notice = message
+                    self.claudeUnavailable(claudeError)
                 }
                 self.generations[key] = nil
                 self.setStatus(.error(message), for: key, in: projectID)

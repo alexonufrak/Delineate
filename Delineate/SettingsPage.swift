@@ -4,8 +4,12 @@ import SwiftUI
 /// behind them, and leave again with Done, Escape, the gear, or by picking a project.
 struct SettingsPage: View {
     @Environment(AppModel.self) private var model
-    @State private var located: String?
-    @State private var checked = false
+
+    /// The checks the setup card is drawn from, each with what was found.
+    private var readinessLines: [Readiness.Line] {
+        model.readiness?.lines
+            ?? [Readiness.Line(id: "installed", title: "Looking\u{2026}", detail: "Asking Claude Code", state: .unknown)]
+    }
 
     var body: some View {
         @Bindable var settings = model.settings
@@ -67,29 +71,20 @@ struct SettingsPage: View {
                 }
 
                 SettingsSection("Claude Code", detail: "Delineate draws through the Claude Code app on this Mac.") {
-                    HStack(spacing: 10) {
-                        Image(systemName: located != nil ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .font(.title3)
-                            .foregroundStyle(located != nil ? .green : .orange)
-                            .contentTransition(.symbolEffect(.replace))
-                            .symbolEffect(.bounce, value: located)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(located != nil ? "Connected" : (checked ? "Not found" : "Looking\u{2026}"))
-                                .fontWeight(.medium)
-                            Text(located ?? "Install Claude Code, or enter where \u{201C}claude\u{201D} lives below.")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .textSelection(.enabled)
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(readinessLines) { line in
+                            ReadinessRow(line: line)
                         }
-                        Spacer(minLength: 0)
                     }
-                    .animation(Motion.settle, value: located)
+                    .animation(Motion.settle, value: readinessLines)
 
                     SettingsRow("Location") {
-                        TextField("Found automatically", text: $settings.claudePath)
-                            .textFieldStyle(.roundedBorder)
+                        HStack(spacing: 8) {
+                            TextField("Found automatically", text: $settings.claudePath)
+                                .textFieldStyle(.roundedBorder)
+                            Button("Check Again") { model.checkReadiness() }
+                                .pointerStyle(.link)
+                        }
                     }
                 }
             }
@@ -104,10 +99,54 @@ struct SettingsPage: View {
         .background(.regularMaterial)
         .ignoresSafeArea(edges: .top)
         .onExitCommand { model.showingSettings = false }
-        .task(id: settings.claudePath) {
-            let override = settings.claudePath
-            located = await Task.detached { ClaudeRunner.locate(override: override)?.path }.value
-            checked = true
+        // Fresh every time Settings opens, and again as the location is typed.
+        .task(id: settings.claudePath) { model.checkReadiness() }
+    }
+}
+
+/// One of the Claude Code checks: found, recent enough, signed in.
+private struct ReadinessRow: View {
+    let line: Readiness.Line
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.title3)
+                .foregroundStyle(tint)
+                .contentTransition(.symbolEffect(.replace))
+                .symbolEffect(.bounce, value: line.state == .passed)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(line.title)
+                    .fontWeight(.medium)
+                    .foregroundStyle(line.state == .unknown ? .secondary : .primary)
+                if !line.detail.isEmpty {
+                    Text(line.detail)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var symbol: String {
+        switch line.state {
+        case .passed: "checkmark.circle.fill"
+        case .failed: "exclamationmark.triangle.fill"
+        case .unknown: "circle.dashed"
+        }
+    }
+
+    private var tint: AnyShapeStyle {
+        switch line.state {
+        case .passed: AnyShapeStyle(.green)
+        case .failed: AnyShapeStyle(.orange)
+        case .unknown: AnyShapeStyle(.tertiary)
         }
     }
 }

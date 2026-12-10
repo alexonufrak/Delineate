@@ -38,9 +38,26 @@ struct ContentView: View {
                             ))
                         .zIndex(1)
                 }
+
+                // Settings shows the same checks in full, so the card steps aside for it.
+                if let setup = model.setup, !model.showingSettings {
+                    SetupCard(state: setup)
+                        // With Reduce Motion the good news fades in as a card of its own
+                        // instead of the card resizing.
+                        .id(Motion.reduced && setup == .ready)
+                        .transition(Motion.reduced
+                            ? .opacity
+                            : .asymmetric(
+                                insertion: .scale(scale: 0.9).combined(with: .opacity),
+                                // Leaving is quicker than arriving.
+                                removal: .opacity.combined(with: .scale(scale: 0.97)).animation(.easeIn(duration: 0.17))
+                            ))
+                        .zIndex(2)
+                }
             }
             .animation(Motion.smooth, value: model.selectedProject == nil)
             .animation(Motion.settle, value: model.showingSettings)
+            .animation(Motion.reduced ? Motion.smooth : Motion.settle, value: model.setup)
             // No bar behind the toolbar: its title and buttons float as Liquid Glass over the canvas.
             .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
             .navigationTitle(model.showingSettings ? "Settings" : model.selectedProject?.name ?? "Delineate")
@@ -50,6 +67,10 @@ struct ContentView: View {
         .frame(minWidth: 860, minHeight: 540)
         .onAppear { applyAppearance() }
         .onChange(of: model.settings.appearance) { applyAppearance() }
+        // Back from Terminal, most likely: see whether what was wrong with Claude Code is fixed.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if model.readiness?.problem != nil { model.checkReadiness() }
+        }
     }
 
     private func applyAppearance() {

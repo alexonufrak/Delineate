@@ -221,3 +221,168 @@ import Testing
     }
 }
 
+@Suite struct ReadinessTests {
+    private let help = """
+        Usage: claude [options] [command] [prompt]
+
+        Options:
+          --effort <level>                 Effort level
+          --fallback-model <model>         Fallback model
+          -h, --help                       Display help for command
+          --include-partial-messages       Include partial message chunks
+          --json-schema <schema>           JSON Schema for structured output
+          --model <model>                  Model for the current session
+          --no-session-persistence         Disable session persistence
+          --output-format <format>         Output format
+          -p, --print                      Print response and exit
+          --setting-sources <sources>      Setting sources to load
+          --strict-mcp-config              Only use MCP servers from --mcp-config
+          --system-prompt <prompt>         System prompt to use
+          --tools <tools...>               Available tools
+          --disable-slash-commands         Disable all skills
+          --verbose                        Verbose output
+          -v, --version                    Output the version number
+        """
+
+    @Test func everyOptionADrawPassesIsRequired() {
+        let required = ClaudeRunner.requiredOptions
+        #expect(required.allSatisfy { $0.hasPrefix("--") })
+        #expect(required.contains("--print") && required.contains("--json-schema") && required.contains("--effort"))
+        #expect(Set(required).count == required.count)
+    }
+
+    @Test func aCurrentInstallIsMissingNothing() {
+        #expect(Readiness.missingOptions(inHelp: help) == [])
+    }
+
+    @Test func anOldInstallIsMissingWhatItDoesNotList() {
+        let old = help.split(separator: "\n").filter { !$0.contains("--json-schema") && !$0.contains("--effort") }.joined(separator: "\n")
+        #expect(Readiness.missingOptions(inHelp: old) == ["--effort", "--json-schema"])
+        // `--fallback-model` is not `--model`.
+        let noModel = help.split(separator: "\n").filter { !$0.contains("--model <model>") }.joined(separator: "\n")
+        #expect(Readiness.missingOptions(inHelp: noModel) == ["--model"])
+    }
+
+    @Test func outputThatIsNotAHelpPageDecidesNothing() {
+        #expect(Readiness.missingOptions(inHelp: "zsh: bad interpreter: /usr/bin/node") == nil)
+        #expect(Readiness.missingOptions(inHelp: "") == nil)
+    }
+
+    @Test func readsTheVersionNumber() {
+        #expect(Readiness.version(in: "2.1.341 (Claude Code)\n") == "2.1.341")
+        #expect(Readiness.version(in: "command not found") == nil)
+        #expect(Readiness.version(in: "") == nil)
+    }
+
+    @Test func readsSignInFromTheStatusAnswer() {
+        #expect(Readiness.signedIn(inStatus: #"{ "loggedIn": true, "authMethod": "claude.ai" }"#) == true)
+        #expect(Readiness.signedIn(inStatus: "{\n  \"loggedIn\": false,\n  \"authMethod\": \"none\"\n}\n") == false)
+        #expect(Readiness.signedIn(inStatus: "error: unknown command 'status'") == nil)
+        #expect(Readiness.signedIn(inStatus: #"{"authMethod": "none"}"#) == nil)
+    }
+
+    @Test func namesTheFirstThingToFix() {
+        let signedIn = #"{"loggedIn": true}"#
+        let signedOut = #"{"loggedIn": false}"#
+        let old = help.replacingOccurrences(of: "--json-schema", with: "--schema")
+
+        #expect(Readiness.evaluate(path: nil, help: help, versionOutput: "2.1.341", status: signedIn).problem == .notInstalled)
+        #expect(Readiness.evaluate(path: "/x/claude", help: old, versionOutput: "1.0.24", status: signedOut).problem == .outdated)
+        #expect(Readiness.evaluate(path: "/x/claude", help: help, versionOutput: "2.1.341", status: signedOut).problem == .notSignedIn)
+
+        let ready = Readiness.evaluate(path: "/x/claude", help: help, versionOutput: "2.1.341 (Claude Code)", status: signedIn)
+        #expect(ready.problem == nil)
+        #expect(ready.version == "2.1.341")
+        #expect(ready.lines.map(\.state) == [.passed, .passed, .passed])
+    }
+
+    @Test func anInstallThatDoesNotAnswerIsNotCalledBroken() {
+        let silent = Readiness.evaluate(path: "/x/claude", help: nil, versionOutput: nil, status: nil)
+        #expect(silent.problem == nil)
+        #expect(silent.lines.map(\.state) == [.passed, .unknown, .unknown])
+        #expect(Readiness().lines.map(\.state) == [.failed, .unknown, .unknown])
+    }
+}
+
+@MainActor
+@Suite struct SetupCardTests {
+    private static let fine = Readiness(path: "/x/claude", version: "2.1.341", missingOptions: [], signedIn: true)
+    private static let signedOut = Readiness(path: "/x/claude", version: "2.1.341", missingOptions: [], signedIn: false)
+
+    /// A model on its own store and settings, whose readiness check answers from `answer`.
+    private func model(finding first: Readiness) -> (AppModel, Answer) {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("DelineateTests-\(UUID().uuidString)")
+        let suite = "DelineateTests-\(UUID().uuidString)"
+        let answer = Answer(first)
+        let model = AppModel(
+            store: ProjectStore(directory: directory),
+            settings: AppSettings(defaults: UserDefaults(suiteName: suite)!),
+            probe: { _ in answer.value }
+        )
+        return (model, answer)
+    }
+
+    /// What the staged check finds, changeable between checks.
+    private nonisolated final class Answer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Readiness
+        init(_ value: Readiness) { stored = value }
+        var value: Readiness {
+            get { lock.withLock { stored } }
+            set { lock.withLock { stored = newValue } }
+        }
+    }
+
+    @Test func aProblemAtLaunchShowsTheCard() async {
+        let (model, _) = model(finding: Readiness())
+        #expect(model.readiness == nil && model.setup == nil)
+        await model.readinessCheck?.value
+        #expect(model.setup == .problem(.notInstalled))
+        #expect(!model.checkingReadiness)
+    }
+
+    @Test func aMacThatIsReadyShowsNothing() async {
+        let (model, _) = model(finding: Self.fine)
+        await model.readinessCheck?.value
+        #expect(model.setup == nil && model.notice == nil)
+        #expect(model.readiness == Self.fine)
+    }
+
+    @Test func aDismissedCardStaysAwayUntilItIsAskedBack() async {
+        let (model, _) = model(finding: Self.signedOut)
+        await model.readinessCheck?.value
+        model.dismissSetup()
+        #expect(model.setup == nil)
+
+        model.checkReadiness()
+        await model.readinessCheck?.value
+        #expect(model.setup == nil)
+        #expect(model.readiness?.problem == .notSignedIn)
+
+        // What a failed draw does.
+        model.checkReadiness(reopening: true, otherwise: "Claude Code isn't signed in.")
+        await model.readinessCheck?.value
+        #expect(model.setup == .problem(.notSignedIn))
+        #expect(model.notice == nil)
+    }
+
+    @Test func fixingTheProblemIsAcknowledgedThenTheCardLeaves() async throws {
+        let (model, answer) = model(finding: Self.signedOut)
+        await model.readinessCheck?.value
+        answer.value = Self.fine
+        model.checkReadiness()
+        await model.readinessCheck?.value
+        #expect(model.setup == .ready)
+        try await Task.sleep(for: .milliseconds(1700))
+        #expect(model.setup == nil)
+    }
+
+    @Test func aFailureTheCheckCannotSeeGoesToTheBanner() async {
+        let (model, _) = model(finding: Self.fine)
+        await model.readinessCheck?.value
+        model.checkReadiness(reopening: true, otherwise: "Claude Code isn't signed in.")
+        await model.readinessCheck?.value
+        #expect(model.setup == nil)
+        #expect(model.notice == "Claude Code isn't signed in.")
+    }
+}

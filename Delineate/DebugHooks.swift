@@ -15,6 +15,9 @@ import WebKit
 ///   DELINEATE_JS               run this script in the canvas before the snapshot; what it returns is the report's "js"
 ///   DELINEATE_RETURN           press Return this many times at the end of the first input and report the caret
 ///   DELINEATE_SHOW             "x,y,width,height": show the window there above other apps, without taking the keyboard
+///   DELINEATE_READINESS        "notInstalled", "outdated", "notSignedIn" or "ready": stage what the
+///                              readiness check finds, to look at the setup card on a Mac that is fine
+///   DELINEATE_READINESS_THEN   stage this answer instead, half a second before the snapshot
 ///   DELINEATE_QUIT             quit after the snapshot
 enum DebugHooks {
     static func canvasDidLoad(_ model: AppModel) {
@@ -22,6 +25,10 @@ enum DebugHooks {
         let environment = ProcessInfo.processInfo.environment
         if let appearance = environment["DELINEATE_APPEARANCE"] {
             NSApp.appearance = NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua)
+        }
+        if let staged = environment["DELINEATE_READINESS"].flatMap(stagedReadiness) {
+            model.probe = { _ in staged }
+            model.checkReadiness(reopening: true)
         }
         if let output = environment["DELINEATE_SCRIPT"], !output.isEmpty {
             Task { await runScript(model, output: output) }
@@ -112,6 +119,11 @@ enum DebugHooks {
                 model.showingSettings = true
                 try? await Task.sleep(for: .milliseconds(900))
             }
+            if let staged = environment["DELINEATE_READINESS_THEN"].flatMap(stagedReadiness) {
+                model.probe = { _ in staged }
+                model.checkReadiness()
+                try? await Task.sleep(for: .milliseconds(500))
+            }
             if let windowPath = environment["DELINEATE_WINDOW_SHOT"], let view = model.canvas.webView.window?.contentView,
                let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                 view.cacheDisplay(in: view.bounds, to: bitmap)
@@ -121,6 +133,12 @@ enum DebugHooks {
             let report: [String: Any] = [
                 "canvas": await model.canvas.call("return window.Delineate.debugState()") ?? [:],
                 "notice": model.notice ?? "",
+                "setup": setupName(model.setup),
+                "readiness": [
+                    "path": model.readiness?.path ?? "",
+                    "version": model.readiness?.version ?? "",
+                    "problem": model.readiness?.problem?.name ?? "",
+                ],
                 "return": returnProbe,
                 "js": scriptResult,
                 "webview": NSStringFromRect(model.canvas.webView.convert(model.canvas.webView.bounds, to: nil)),
@@ -146,6 +164,26 @@ enum DebugHooks {
     }
 
     #if DEBUG
+    /// An answer for the readiness check, by name.
+    private static func stagedReadiness(_ name: String) -> Readiness? {
+        let fine = Readiness(path: "/opt/homebrew/bin/claude", version: "2.1.341", missingOptions: [], signedIn: true)
+        switch name {
+        case "notInstalled": return Readiness()
+        case "outdated": return Readiness(path: fine.path, version: "1.0.24", missingOptions: ["--json-schema"], signedIn: true)
+        case "notSignedIn": return Readiness(path: fine.path, version: fine.version, missingOptions: [], signedIn: false)
+        case "ready": return fine
+        default: return nil
+        }
+    }
+
+    private static func setupName(_ setup: SetupState?) -> String {
+        switch setup {
+        case .problem(let problem): problem.name
+        case .ready: "ready"
+        case nil: ""
+        }
+    }
+
     private static func snapshot(_ webView: WKWebView, to path: String) async {
         guard let image = try? await webView.takeSnapshot(configuration: nil),
               let tiff = image.tiffRepresentation,
@@ -568,6 +606,37 @@ enum DebugHooks {
         try? await Task.sleep(for: .milliseconds(2800))
         let layered = await model.canvas.call("return window.Delineate.layerAudit()") as? [String] ?? ["no answer"]
         check("Nothing on the canvas is layered at rest", layered.isEmpty, layered.prefix(4).joined(separator: "; "))
+
+        // 18. Readiness. The setup card names what to fix, stays closed once dismissed, comes
+        // back when asked to (as a failed draw does), and leaves by itself once the problem is
+        // gone. Then the real check, against the Claude Code on this Mac.
+        let realProbe = model.probe
+        func found(_ staged: Readiness, reopening: Bool = false) async -> String {
+            model.probe = { _ in staged }
+            model.checkReadiness(reopening: reopening)
+            await model.readinessCheck?.value
+            return setupName(model.setup)
+        }
+        var seen: [String] = []
+        seen.append(await found(stagedReadiness("notInstalled")!))
+        seen.append(await found(stagedReadiness("outdated")!))
+        seen.append(await found(stagedReadiness("notSignedIn")!))
+        model.dismissSetup()
+        seen.append(await found(stagedReadiness("notSignedIn")!))
+        seen.append(await found(stagedReadiness("notSignedIn")!, reopening: true))
+        seen.append(await found(stagedReadiness("ready")!))
+        await pause(1.9)
+        seen.append(setupName(model.setup))
+        check("the setup card names what to fix, stays closed when dismissed, and leaves once it is fixed",
+              seen == ["notInstalled", "outdated", "notSignedIn", "", "notSignedIn", "ready", ""], "\(seen)")
+
+        model.probe = realProbe
+        model.checkReadiness()
+        await model.readinessCheck?.value
+        let real = model.readiness
+        check("Claude Code on this Mac passes the readiness check",
+              real?.path != nil && real?.version != nil && real?.missingOptions == [] && real?.signedIn == true && model.setup == nil,
+              "\(real?.path ?? "not found"), version \(real?.version ?? "?"), missing \(real?.missingOptions ?? ["?"]), signed in \(real?.signedIn.map(String.init) ?? "?")")
 
         // 9. Export.
         if let drawing = await model.canvas.call("return window.Delineate.exportSVG(id)", arguments: ["id": panel.uuidString]) as? [String: Any] {

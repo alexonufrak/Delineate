@@ -155,6 +155,31 @@ control needs its own `pointerStyle`. The scripted run audits both halves.
   actual size, centred, on the same spring as the diagrams in flight. Loading a saved canvas
   never moves the view.
 
+## Is Claude Code ready
+
+- `Readiness` asks three things (found, recent enough, signed in). It is advice and never a
+  gate: a draw is always attempted. Only a definite finding is a problem. An install that
+  doesn't answer a question leaves it unknown, and unknown raises nothing.
+- "Recent enough" is not a version number. It is whether `claude --help` lists every option
+  `ClaudeRunner.arguments(for:)` passes; `requiredOptions` is read from that function. Adding
+  an option to a draw raises the bar by itself. Don't hardcode a minimum version.
+- One problem at a time, in the order a person would fix them. The setup card (`SetupCard`)
+  shows it and Settings lists all three (`Readiness.lines`). The wording for both lives in
+  `Readiness.swift`, so they agree.
+- The card is for what the check can see; the banner is for what it can't. A draw that fails
+  for want of Claude Code runs the check again and reopens the card, even one that was closed.
+  Only when the check finds nothing wrong does the banner carry the CLI's own message. A
+  drawing that arrives closes the card, since it proves the check wrong.
+- The card is not modal and has no keyboard shortcuts: a default button would take Return
+  from the editor underneath.
+- The card is one thing that changes size (rule 1 of Motion): the old message fades first,
+  the card shrinks in place, the new message fades in. Whoever shows the card animates the
+  state, so its place in the window moves with its size.
+- The check runs at launch, when the app comes back to the front with a problem outstanding,
+  when the location in Settings changes, and on the failed draw above. `AppModel.probe` is
+  replaceable: the unit tests and the scripted run stage answers through it, and
+  `DELINEATE_READINESS` does the same to look at each state.
+
 ## Mockups
 
 Prototype HTML is written by Claude and is untrusted. It runs in a sandboxed frame with a
