@@ -348,7 +348,7 @@
 					"@executable_path/../Frameworks",
 					"@loader_path/../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = app.delineate.DelineateTests;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.alexonufrak.DelineateTests;
 				SDKROOT = macosx;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Delineate.app/Contents/MacOS/Delineate";
 			};
@@ -368,7 +368,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = app.delineate.Delineate;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.alexonufrak.Delineate;
 				SDKROOT = macosx;
 			};
 			name = Debug;
@@ -387,7 +387,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = app.delineate.Delineate;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.alexonufrak.Delineate;
 				SDKROOT = macosx;
 			};
 			name = Release;
@@ -405,7 +405,7 @@
 					"@executable_path/../Frameworks",
 					"@loader_path/../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = app.delineate.DelineateTests;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.alexonufrak.DelineateTests;
 				SDKROOT = macosx;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Delineate.app/Contents/MacOS/Delineate";
 			};

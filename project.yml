@@ -1,6 +1,6 @@
 name: Delineate
 options:
-  bundleIdPrefix: app.delineate
+  bundleIdPrefix: io.github.alexonufrak
   deploymentTarget:
     macOS: "26.0"
   createIntermediateGroups: true
@@ -36,7 +36,7 @@ targets:
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: app.delineate.Delineate
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.alexonufrak.Delineate
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: "-"
@@ -52,7 +52,7 @@ targets:
       - target: Delineate
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: app.delineate.DelineateTests
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.alexonufrak.DelineateTests
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: "-"
