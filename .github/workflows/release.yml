@@ -1,0 +1,111 @@
+name: Release
+
+# Pushing a tag such as v1.2.0 tests and builds the app, then publishes it as a GitHub release.
+# Running this workflow by hand does the same build and keeps the zip with the run, without
+# publishing anything.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    # The image that carries Xcode 27. Keep the Xcode below in step with the one used to
+    # develop the app, so a release is the same build that was tried by hand.
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      APP: build/Build/Products/Release/Delineate.app
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read the app version
+        id: version
+        run: |
+          xcodebuild -version
+          version=$(xcodebuild -project Delineate.xcodeproj -scheme Delineate -configuration Release -showBuildSettings 2>/dev/null \
+            | awk '$1 == "MARKETING_VERSION" { print $3; exit }')
+          if [ -z "$version" ]; then
+            echo "::error::Could not read MARKETING_VERSION from the project."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Delineate $version"
+
+      - name: Check the tag matches the app version
+        if: github.ref_type == 'tag'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ "v$VERSION" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the app version $VERSION. Set MARKETING_VERSION in project.yml, run xcodegen generate, and tag that commit."
+            exit 1
+          fi
+
+      # The app includes a Metal shader, which Xcode compiles with a separately installed toolchain.
+      - name: Install the Metal toolchain
+        run: xcodebuild -downloadComponent MetalToolchain
+
+      - name: Test
+        run: xcodebuild -project Delineate.xcodeproj -scheme Delineate -derivedDataPath build test
+
+      - name: Build
+        run: xcodebuild -project Delineate.xcodeproj -scheme Delineate -configuration Release -derivedDataPath build build
+
+      - name: Check the built app
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          codesign --verify --deep --strict "$APP"
+
+          built=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")
+          if [ "$built" != "$VERSION" ]; then
+            echo "::error::The built app says version $built, expected $VERSION."
+            exit 1
+          fi
+
+          archs=$(lipo -archs "$APP/Contents/MacOS/Delineate")
+          for arch in arm64 x86_64; do
+            case " $archs " in
+              *" $arch "*) ;;
+              *) echo "::error::The app is missing $arch (it has: $archs)."; exit 1 ;;
+            esac
+          done
+
+          # The licence and the third-party notices have to travel with every copy.
+          for file in LICENSE.md canvas/THIRD-PARTY-NOTICES.txt canvas/bundle.js; do
+            if [ ! -s "$APP/Contents/Resources/$file" ]; then
+              echo "::error::$file is missing from the app."
+              exit 1
+            fi
+          done
+
+      # The name stays Delineate.zip for every version: the README links to
+      # releases/latest/download/Delineate.zip.
+      - name: Zip the app
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent "$APP" Delineate.zip
+          shasum -a 256 Delineate.zip
+
+      - name: Keep the zip with this run
+        uses: actions/upload-artifact@v7
+        with:
+          name: Delineate
+          path: Delineate.zip
+          if-no-files-found: error
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" Delineate.zip \
+            --verify-tag \
+            --title "Delineate $VERSION" \
+            --notes-file .github/release-notes.md \
+            --generate-notes

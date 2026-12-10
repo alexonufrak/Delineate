@@ -9,6 +9,20 @@ A Mac app that turns what you write into diagrams, live. Type an outline of step
 - The ⋯ menu on a diagram redraws, copies it as an image or as Mermaid source, exports PNG or SVG, and removes it.
 - Scroll to pan, pinch or ⌘-scroll to zoom, drag an input by its header or any of its diagrams to move it.
 
+## Download
+
+**[Download Delineate.zip](https://github.com/alexonufrak/Delineate/releases/latest/download/Delineate.zip)** for the newest version. Earlier ones are on the [releases page](https://github.com/alexonufrak/Delineate/releases).
+
+You need macOS 26 or later and [Claude Code](https://code.claude.com/docs/en/setup), installed and signed in. Delineate checks for it at launch and tells you what to fix if something is missing.
+
+1. Unzip the download and move Delineate to your Applications folder.
+2. Open it. macOS stops it the first time, because this build is not notarized by Apple. Close the warning.
+3. Open System Settings, go to Privacy & Security, scroll down and click **Open Anyway**, then confirm with **Open**.
+
+If you would rather use Terminal, this replaces steps 2 and 3: `xattr -dr com.apple.quarantine /Applications/Delineate.app`.
+
+To update, download the newest version and replace the app in Applications. Your projects are kept. macOS asks for step 3 again after each download.
+
 ## Working with several diagrams
 
 - **Connectors fan out from the input.** The first diagram sits straight across from the input and every other one hangs from a line that runs over the top of the row, so no diagram reads as the source of the next.
@@ -52,7 +66,8 @@ Pasted text keeps its indentation and list markers.
 
 ## Requirements
 
-- macOS 26 or later, Xcode 26 or later (the interface uses Liquid Glass).
+- macOS 26 or later (the interface uses Liquid Glass).
+- Xcode, only to build it yourself. It is built and tested with Xcode 27.2.
 - [Claude Code](https://code.claude.com) installed and signed in (`claude auth login`). Delineate uses your existing Claude subscription through the CLI, so there is no API key to manage.
 
 ### The readiness check
@@ -78,6 +93,8 @@ open build/Build/Products/Release/Delineate.app
 The Xcode project is generated from `project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen). Run `xcodegen generate` after adding or removing source files.
 
 Run the tests with `xcodebuild -project Delineate.xcodeproj -scheme Delineate -derivedDataPath build test`.
+
+Releases are built by GitHub, not by hand: pushing a version tag runs `.github/workflows/release.yml`, which tests, builds and publishes the zip. The steps are under "Releasing" in `AGENTS.md`.
 
 ## How it works
 
