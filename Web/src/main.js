@@ -317,8 +317,69 @@ function showSVG(panel, svg) {
   if (panel.diagram.classList.contains('blank')) holder.classList.add('fresh');
   panel.diagram.classList.remove('blank');
   panel.stage.replaceChildren(holder);
+  tagLines(panel);
   fitThumb(panel);
   if (autoFraming) fit({ animate: false });
+}
+
+// ---------------------------------------------------------------- lines and nodes
+//
+// With each drawing the model says which line of the outline every labelled thing came from.
+// Pointing at a node lights its line in the input, and pointing at a line lights what was drawn
+// from it, so a wrong reading can be traced to the line that caused it.
+
+const labelKey = (text) => String(text).replace(/<br\s*\/?>/gi, '').replace(/[\s"'`*_]/g, '').toLowerCase();
+
+// Marks each labelled thing in a panel's drawing with the outline lines it came from.
+function tagLines(panel) {
+  const lines = new Map();
+  (panel.data.links || []).forEach(({ line, label }) => {
+    const key = labelKey(label);
+    if (key) lines.set(key, [...(lines.get(key) || []), line]);
+  });
+  if (!lines.size) return;
+  panel.stage.querySelectorAll('svg text, svg foreignObject').forEach((label) => {
+    const from = lines.get(labelKey(label.textContent));
+    if (!from) return;
+    const thing = label.closest('g.node, g.cluster') || label.closest('g');
+    if (!thing) return;
+    const all = new Set([...(thing.dataset.lines || '').split(' ').filter(Boolean), ...from.map(String)]);
+    thing.dataset.lines = [...all].join(' ');
+  });
+}
+
+// Lights everything a block's diagrams drew from one outline line (or nothing, for null).
+function lightThings(block, line) {
+  block.panels.forEach((panel) => {
+    panel.stage.querySelectorAll('[data-lines]').forEach((thing) => {
+      thing.classList.toggle('lit', line != null && thing.dataset.lines.split(' ').includes(String(line)));
+    });
+  });
+}
+
+function linkLines(block) {
+  const mount = block.el.querySelector('.editor-mount');
+  let over = null;
+  mount.addEventListener('pointermove', (event) => {
+    const line = block.editor.lineAt(event.target);
+    if (line === over) return;
+    over = line;
+    lightThings(block, line);
+  });
+  mount.addEventListener('pointerleave', () => { over = null; lightThings(block, null); });
+}
+
+function linkThings(panel) {
+  panel.stage.addEventListener('pointerover', (event) => {
+    const thing = event.target.closest?.('[data-lines]');
+    panel.block.editor.light(thing ? thing.dataset.lines.split(' ').map(Number) : []);
+    lightThings(panel.block, null);
+    if (thing) thing.classList.add('lit');
+  });
+  panel.stage.addEventListener('pointerleave', () => {
+    panel.block.editor.light([]);
+    lightThings(panel.block, null);
+  });
 }
 
 function showBlank(panel) {
@@ -528,6 +589,7 @@ function addBlock(data) {
     onChange: (html, text) => post({ type: 'text', id: data.id, html, text }),
     onFocus: () => { autoFraming = false; },
   });
+  linkLines(block);
 
   el.addEventListener('pointerdown', () => { autoFraming = false; select(data.id); }, true);
   el.querySelector('.card-head .more').addEventListener('click', (event) => {
@@ -607,6 +669,7 @@ function addPanel(block, data) {
   panels.set(data.id, panel);
   block.panels.push(panel);
   seat(panel);
+  linkThings(panel);
   panel.tuck.addEventListener('click', (event) => {
     // Stop here: the same click reaching the diagram would count as a click on the new
     // thumbnail and open it straight back up.
@@ -1389,11 +1452,12 @@ const handlers = {
     });
   },
   // `preview` is a partial drawing still streaming in; it is shown but not kept.
-  setDiagram({ panel: id, source, title, preview }) {
+  setDiagram({ panel: id, source, title, links, preview }) {
     const panel = panels.get(id);
     if (!panel) return;
     if (!preview) {
       panel.data.source = source;
+      panel.data.links = links || [];
       if (title !== undefined) panel.data.title = title;
       paintKind(panel);
       paintTitle(panel.block);
@@ -1412,10 +1476,10 @@ const handlers = {
     if (panel) paintStatus(panel, status, error);
   },
   // Switching type shows what was already drawn for that type, if anything.
-  setKind({ panel: id, kind, source, title }) {
+  setKind({ panel: id, kind, source, title, links }) {
     const panel = panels.get(id);
     if (!panel) return;
-    Object.assign(panel.data, { kind, source: source || '', title: title || '' });
+    Object.assign(panel.data, { kind, source: source || '', title: title || '', links: links || [] });
     paintKind(panel);
     paintTitle(panel.block);
     paintStatus(panel, panel.data.status || 'idle');

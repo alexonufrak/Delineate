@@ -103,6 +103,20 @@ Every control on a card follows the same rules (`canvas.css`, "Controls on a car
 - An input that has floated away from its place is solid, so its text stays readable over
   whatever is drawn underneath.
 
+## How the outline is read
+
+- Not every line is a node. The drawing rules (`DiagramPrompt.swift`) let a line be background,
+  keep indentation as the person's levels, and treat a line starting with `//` (and anything
+  indented under it) as a direction about the drawing that is followed and never drawn. The
+  editor shows those lines dimmed (`asides` in `editor.js`). Keep the two in step.
+- The model sees the outline with numbered lines (`DiagramPrompt.numbered`) and answers with
+  `lines`: which line each labelled thing came from. They are stored on the `Rendition` as
+  `links` and sent to the canvas with every drawing.
+- The canvas matches each link to the drawing by its label (`tagLines` in `main.js`), so it
+  works for any Mermaid type. Pointing at a node lights its line; pointing at a line lights what
+  was drawn from it. `outlineLines` in `editor.js` must count lines exactly as `outlineText`
+  writes them, since that is what the numbers refer to.
+
 ## The outline editor
 
 Every line in an input carries a `::before` marker; on a plain line it is a zero-width space.

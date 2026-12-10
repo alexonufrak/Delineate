@@ -189,6 +189,7 @@ final class AppModel {
             "kind": panel.kind.rawValue,
             "title": rendition?.title ?? "",
             "source": rendition?.source ?? "",
+            "links": (rendition ?? Rendition()).payload["links"] ?? [],
             "status": status.name,
             "collapsed": panel.collapsed ?? false,
         ]
@@ -348,7 +349,7 @@ final class AppModel {
                 generations.removeValue(forKey: key)?.cancel()
                 awaitingRender[key] = nil
                 setStatus(.idle, for: key, in: projectID)
-                send(to: key, in: projectID, "setDiagram", ["source": rendition?.source ?? "", "title": rendition?.title ?? ""])
+                send(to: key, in: projectID, "setDiagram", rendition?.payload ?? Rendition.emptyPayload)
             }
             return
         }
@@ -396,7 +397,7 @@ final class AppModel {
                         if self.selectedProjectID == projectID {
                             // The canvas reports back whether the source actually renders.
                             self.awaitingRender[key] = pending
-                            self.send(to: key, in: projectID, "setDiagram", ["source": result.source, "title": result.title])
+                            self.send(to: key, in: projectID, "setDiagram", Rendition(title: result.title, source: result.source, links: result.links).payload)
                         } else {
                             self.commit(pending, for: key)
                         }
@@ -441,7 +442,7 @@ final class AppModel {
         // Still broken. Put the last good diagram back and let the person retry.
         generations[key] = nil
         let lastGood = block(key.block, in: pending.projectID)?.rendition(key.kind)
-        send(to: key, in: pending.projectID, "setDiagram", ["source": lastGood?.source ?? "", "title": lastGood?.title ?? ""])
+        send(to: key, in: pending.projectID, "setDiagram", lastGood?.payload ?? Rendition.emptyPayload)
         setStatus(.error(error ?? "Claude wrote a diagram that couldn't be drawn."), for: key, in: pending.projectID)
     }
 
@@ -471,7 +472,8 @@ final class AppModel {
     private func commit(_ pending: PendingDiagram, for key: DrawKey) {
         store.updateBlock(key.block, in: pending.projectID) { block in
             block.renditions[key.kind.rawValue] = Rendition(
-                title: pending.result.title, source: pending.result.source, digest: pending.digest
+                title: pending.result.title, source: pending.result.source, digest: pending.digest,
+                links: pending.result.links
             )
         }
         generations[key] = nil
@@ -534,6 +536,7 @@ final class AppModel {
         sendIfVisible(projectID, "setKind", [
             "panel": panelID.uuidString, "kind": kind.rawValue,
             "source": rendition?.source ?? "", "title": rendition?.title ?? "",
+            "links": (rendition ?? Rendition()).payload["links"] ?? [],
         ])
         var statusPayload: [String: Any] = ["panel": panelID.uuidString, "status": status.name]
         if let message = status.message { statusPayload["error"] = message }
@@ -559,7 +562,7 @@ final class AppModel {
                 block.panels[index].frozen = current
             }
             cancelIfUnused(key, in: projectID)
-            sendIfVisible(projectID, "setDiagram", ["panel": panelID.uuidString, "source": current.source, "title": current.title])
+            sendIfVisible(projectID, "setDiagram", current.payload.merging(["panel": panelID.uuidString]) { $1 })
             sendIfVisible(projectID, "setStatus", ["panel": panelID.uuidString, "status": "idle"])
             sendIfVisible(projectID, "setLocked", ["panel": panelID.uuidString, "locked": true, "stale": self.block(blockID, in: projectID).map { $0.isStale($0.panels.first { $0.id == panelID }!) } ?? false])
             return
@@ -573,7 +576,7 @@ final class AppModel {
         let live = self.block(blockID, in: projectID)?.rendition(panel.kind)
         let status = statuses[key] ?? .idle
         sendIfVisible(projectID, "setLocked", ["panel": panelID.uuidString, "locked": false, "stale": false])
-        sendIfVisible(projectID, "setDiagram", ["panel": panelID.uuidString, "source": live?.source ?? "", "title": live?.title ?? ""])
+        sendIfVisible(projectID, "setDiagram", (live?.payload ?? Rendition.emptyPayload).merging(["panel": panelID.uuidString]) { $1 })
         var statusPayload: [String: Any] = ["panel": panelID.uuidString, "status": status.name]
         if let message = status.message { statusPayload["error"] = message }
         sendIfVisible(projectID, "setStatus", statusPayload)

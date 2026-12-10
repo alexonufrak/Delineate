@@ -75,7 +75,7 @@ import Testing
     @Test func namesTheRequestedType() {
         let prompt = DiagramPrompt.user(notes: "a then b", kind: .sequence, previousSource: nil, repairError: nil)
         #expect(prompt.contains("Requested type: sequenceDiagram"))
-        #expect(prompt.contains("<notes>\na then b\n</notes>"))
+        #expect(prompt.contains("<notes>\n1| a then b\n</notes>"))
         #expect(!prompt.contains("<previous>"))
     }
 
@@ -88,7 +88,13 @@ import Testing
 
     @Test func schemaIsValidJSON() throws {
         let object = try JSONSerialization.jsonObject(with: Data(DiagramPrompt.schema.utf8)) as? [String: Any]
-        #expect((object?["required"] as? [String]) == ["diagramType", "title", "mermaid"])
+        #expect((object?["required"] as? [String]) == ["diagramType", "title", "mermaid", "lines"])
+    }
+
+    @Test func numbersEveryLineIncludingBlankOnes() {
+        #expect(DiagramPrompt.numbered("a\n\n  - b") == "1| a\n2| \n3|   - b")
+        let mockup = DiagramPrompt.user(notes: "a\nb", kind: .wireframe, previousSource: nil, repairError: nil)
+        #expect(mockup.contains("<notes>\na\nb\n</notes>"))
     }
 }
 

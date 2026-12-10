@@ -14,6 +14,7 @@ nonisolated struct DiagramResult: Sendable, Equatable {
     var diagramType: String
     var title: String
     var source: String
+    var links: [Rendition.Link] = []
 }
 
 nonisolated enum ClaudeEvent: Sendable, Equatable {
@@ -259,7 +260,11 @@ nonisolated struct ClaudeStreamParser {
             let finished = DiagramResult(
                 diagramType: (output["diagramType"] as? String) ?? "",
                 title: (output["title"] as? String) ?? "",
-                source: source
+                source: source,
+                links: (output["lines"] as? [[String: Any]] ?? []).compactMap { entry in
+                    guard let line = entry["line"] as? Int, let label = entry["label"] as? String, line > 0 else { return nil }
+                    return Rendition.Link(line: line, label: label)
+                }
             )
             result = finished
             return [.finished(finished)]

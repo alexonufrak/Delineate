@@ -267,6 +267,13 @@ button:active { --size: 0.9; transition-duration: 0.06s; }
 }
 .editor .line[data-kind="bullet"],
 .editor .line[data-kind="number"] { padding-left: calc(var(--indent) + 20px); }
+/* A line that starts with // talks to the model about the drawing and is never drawn. */
+.editor .line.aside { color: var(--ink-3); font-style: italic; }
+/* The line a diagram node under the pointer was drawn from. */
+.editor .line.lit { background: var(--accent-soft); border-radius: 6px; box-shadow: -6px 0 0 var(--accent-soft), 6px 0 0 var(--accent-soft); }
+/* What a diagram drew from the outline line under the pointer, or the node under the pointer. */
+.stage [data-lines].lit :is(rect, polygon, circle, ellipse, path, line) { stroke: var(--accent) !important; stroke-width: 2px !important; }
+.stage [data-lines].lit :is(text, tspan) { fill: var(--accent) !important; }
 /* Every line has a marker, and on a plain line it is an empty character. WebKit does not draw
    the caret on an empty line that holds nothing but its line break, so no line is left bare. */
 .editor .line::before {

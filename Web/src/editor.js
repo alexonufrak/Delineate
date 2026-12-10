@@ -4,7 +4,7 @@
 // or a number. Keeping indentation as a property of the line (instead of nesting lists) is
 // what makes Tab and Shift-Tab behave the same on every line, bulleted or not.
 
-import { EditorState, Plugin } from 'prosemirror-state';
+import { EditorState, Plugin, PluginKey } from 'prosemirror-state';
 import { EditorView, Decoration, DecorationSet } from 'prosemirror-view';
 import { Schema, DOMParser as PMParser, DOMSerializer, Slice, Fragment } from 'prosemirror-model';
 import { keymap } from 'prosemirror-keymap';
@@ -80,22 +80,50 @@ function inlineOutline(node) {
   return text.replace(/ /g, ' ').trim();
 }
 
-/** The document as the plain outline the model reads. */
-export function outlineText(doc) {
+// The outline, one entry per line: its text and which line of the document it is. A run of
+// empty lines is one empty entry, and empty lines at either end are dropped.
+function outlineEntries(doc) {
   const numbers = lineNumbers(doc);
   const lines = [];
   doc.forEach((node, _offset, index) => {
     const text = inlineOutline(node);
     const { level, kind } = node.attrs;
     if (!text && kind === 'plain') {
-      if (lines.length && lines[lines.length - 1] !== '') lines.push('');
+      if (lines.length && lines[lines.length - 1].text !== '') lines.push({ text: '', index: null });
       return;
     }
     const marker = kind === 'bullet' ? '- ' : kind === 'number' ? `${numbers[index]}. ` : '';
-    lines.push('  '.repeat(level) + marker + text);
+    lines.push({ text: '  '.repeat(level) + marker + text, index });
   });
-  while (lines.length && lines[lines.length - 1] === '') lines.pop();
-  return lines.join('\n');
+  while (lines.length && lines[lines.length - 1].text === '') lines.pop();
+  return lines;
+}
+
+/** The document as the plain outline the model reads. */
+export function outlineText(doc) {
+  return outlineEntries(doc).map((line) => line.text).join('\n');
+}
+
+/**
+ * For each line of the outline, which line of the document it is (or null for a gap). The model
+ * is shown the outline with its lines numbered from 1, so entry 0 here is its line 1.
+ */
+export function outlineLines(doc) {
+  return outlineEntries(doc).map((line) => line.index);
+}
+
+// A line that starts with // is a direction to the model about the drawing, not something to
+// draw, and so is everything indented under it.
+function asides(doc) {
+  const marked = [];
+  let under = null; // the level of the direction line we are inside
+  doc.forEach((node) => {
+    const starts = node.textContent.trimStart().startsWith('//');
+    if (under !== null && !starts && (node.attrs.level <= under || !node.textContent.trim())) under = null;
+    if (starts && under === null) under = node.attrs.level;
+    marked.push(under !== null);
+  });
+  return marked;
 }
 
 function inlineNodes(text) {
@@ -236,16 +264,28 @@ function markerRule(pattern, kind) {
 
 const PLACEHOLDER = 'Write steps, paths, or ideas. Tab indents a line.';
 
+const adornmentsKey = new PluginKey('adornments');
+
 const adornments = new Plugin({
+  key: adornmentsKey,
+  // Which lines of the document are lit: the ones a hovered diagram node was drawn from.
+  state: {
+    init: () => [],
+    apply: (transaction, lit) => transaction.getMeta(adornmentsKey) ?? (transaction.docChanged ? [] : lit),
+  },
   props: {
     decorations(state) {
       const { doc } = state;
       const decorations = [];
       const numbers = lineNumbers(doc);
+      const aside = asides(doc);
+      const lit = adornmentsKey.getState(state);
       doc.forEach((node, offset, index) => {
         if (numbers[index] != null) {
           decorations.push(Decoration.node(offset, offset + node.nodeSize, { 'data-n': String(numbers[index]) }));
         }
+        const classes = [aside[index] && 'aside', lit.includes(index) && 'lit'].filter(Boolean).join(' ');
+        if (classes) decorations.push(Decoration.node(offset, offset + node.nodeSize, { class: classes }));
       });
       const only = doc.firstChild;
       if (doc.childCount === 1 && only.content.size === 0 && only.attrs.kind === 'plain') {
@@ -343,6 +383,22 @@ export function createEditor(mount, { html, onChange, onFocus }) {
   return {
     view,
     focus: () => view.focus(),
+    /** The outline line number (from 1) of the line holding this element, or null. */
+    lineAt(element) {
+      const line = element?.closest?.('.line');
+      if (!line || !view.dom.contains(line)) return null;
+      const index = Array.prototype.indexOf.call(view.dom.children, line);
+      const at = outlineLines(view.state.doc).indexOf(index);
+      return at < 0 ? null : at + 1;
+    },
+    /** Lights the given outline lines (numbered from 1), and only those. */
+    light(numbers) {
+      const map = outlineLines(view.state.doc);
+      const next = numbers.map((number) => map[number - 1]).filter((index) => index != null);
+      const now = adornmentsKey.getState(view.state);
+      if (next.length === now.length && next.every((index) => now.includes(index))) return;
+      view.dispatch(view.state.tr.setMeta(adornmentsKey, next).setMeta('addToHistory', false));
+    },
     /** Replaces everything, as if it had been typed. Used by the end-to-end test hook. */
     setContent(nextHTML) {
       const doc = docFromHTML(nextHTML);

@@ -89,6 +89,23 @@ nonisolated struct Rendition: Codable, Equatable, Sendable {
     var source = ""
     /// Digest of the text this was drawn from. A match means it is still current.
     var digest: String?
+    /// Which line of the text each labelled thing in the drawing came from. Absent on drawings
+    /// made before this was recorded, and on mockups.
+    var links: [Link]?
+
+    /// One drawn thing and the line it came from. Lines count from 1, as the model was shown them.
+    nonisolated struct Link: Codable, Equatable, Sendable {
+        var line: Int
+        var label: String
+    }
+
+    /// What the canvas needs to show this drawing.
+    var payload: [String: Any] {
+        ["source": source, "title": title, "links": (links ?? []).map { ["line": $0.line, "label": $0.label] }]
+    }
+
+    /// The payload for a panel with nothing drawn.
+    static var emptyPayload: [String: Any] { Rendition().payload }
 }
 
 /// One diagram slot beside an input. It shows the block's rendition for its type.
