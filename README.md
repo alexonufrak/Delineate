@@ -21,7 +21,7 @@ You need macOS 26 or later and [Claude Code](https://code.claude.com/docs/en/set
 
 If you would rather use Terminal, this replaces steps 2 and 3: `xattr -dr com.apple.quarantine /Applications/Delineate.app`.
 
-To update, download the newest version and replace the app in Applications. Your projects are kept. macOS asks for step 3 again after each download.
+Delineate tells you when a newer version is out: a note appears at the bottom of the sidebar, and clicking it opens that version's download page. To update, download it and replace the app in Applications. Your projects are kept. macOS asks for step 3 again after each download.
 
 ## Working with several diagrams
 
@@ -32,7 +32,7 @@ To update, download the newest version and replace the app in Applications. Your
 
 ## Settings, sidebar and motion
 
-- **Settings** open inside the main window, over the blurred canvas: the gear at the bottom of the sidebar, or ⌘,. Model, effort, how long to wait before redrawing, light or dark, and whether Claude Code is ready (found, recent enough, signed in), with a field for its location if it lives somewhere unusual. Done, Escape or picking a project closes them.
+- **Settings** open inside the main window, over the blurred canvas: the gear at the bottom of the sidebar, or ⌘,. Model, effort, how long to wait before redrawing, light or dark, whether Claude Code is ready (found, recent enough, signed in), with a field for its location if it lives somewhere unusual, and whether a newer version of Delineate is out. Done, Escape or picking a project closes them.
 - **Sidebar.** Drag its edge to resize; the edge lights up under the pointer. A project that is being drawn shimmers its name.
 - **Completion wave.** When Claude finishes a first drawing or a prototype, a wave of colour sweeps down that diagram's card, bending and colour-splitting what it passes, and its edges glow for a moment. It can be turned off in Settings.
 - **Motion and glass** follow the rules in `AGENTS.md`.
@@ -78,6 +78,12 @@ When one fails, a card over the canvas names that one thing and gives the Termin
 
 "Recent enough" is not a version number: Delineate reads `claude --help` and looks for every option a draw passes, so an install is too old exactly when it lacks one of them.
 
+### Updates
+
+Delineate never downloads or installs anything by itself. When its window opens, and about once a day after that for a copy that is left open, it asks GitHub for the newest release of this repository and compares version numbers. If a newer one is out, a note appears above the gear in the sidebar. Clicking the note opens that release's page; the cross hides it until the version after. Settings shows the same finding, with a Check Now button and a switch that turns the automatic check off.
+
+The question is one unauthenticated request to GitHub's public API. It carries no cookies and nothing about you, your projects or your Claude account. If it gets no answer, nothing is shown.
+
 ## Build and run
 
 The app includes a Metal shader, so Xcode's Metal Toolchain must be installed once: `xcodebuild -downloadComponent MetalToolchain`.
@@ -122,7 +128,7 @@ The built bundle is checked in, so the app builds without Node.
 
 ## Testing the real app from a script
 
-`DELINEATE_READINESS=notInstalled` (or `outdated`, `notSignedIn`, `ready`) stages what the readiness check finds, to look at the setup card on a Mac where Claude Code is fine.
+`DELINEATE_READINESS=notInstalled` (or `outdated`, `notSignedIn`, `ready`) stages what the readiness check finds, to look at the setup card on a Mac where Claude Code is fine. `DELINEATE_UPDATE=9.0.0` stages that as the newest published version, to look at the update note.
 
 Debug builds read a few environment variables (see `DebugHooks.swift`) that type into an input, wait, and write a PNG of the canvas plus a JSON status file:
 

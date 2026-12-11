@@ -82,6 +82,23 @@ final class AppModel {
     @ObservationIgnored private var setupDismissed = false
     /// What the banner should say if the next check finds nothing wrong.
     @ObservationIgnored private var noticeIfReady: String?
+
+    /// The newest published version, once GitHub has answered. A check that gets no answer
+    /// leaves the last one in place.
+    private(set) var latestRelease: AppUpdate?
+    /// True while GitHub is being asked.
+    private(set) var checkingForUpdate = false
+    /// The last check got no answer.
+    private(set) var updateCheckFailed = false
+    /// The version of this copy, which a published version has to beat.
+    @ObservationIgnored let version: String
+    /// How the app asks for the newest published version. Replaceable so tests and the scripted
+    /// run can stage the answer.
+    @ObservationIgnored var releases: @Sendable () async -> AppUpdate?
+    /// The check in flight, if any.
+    @ObservationIgnored private(set) var updateCheck: Task<Void, Never>?
+    /// No unprompted check before this.
+    @ObservationIgnored private var nextUpdateCheck = Date.distantPast
     /// How many times Claude has been asked for a diagram since launch.
     @ObservationIgnored private(set) var requestCount = 0
 
@@ -103,11 +120,15 @@ final class AppModel {
     init(
         store: ProjectStore = ProjectStore(directory: ProjectStore.defaultDirectory),
         settings: AppSettings = AppSettings(),
-        probe: @escaping @Sendable (String) -> Readiness = { Readiness.check(override: $0) }
+        probe: @escaping @Sendable (String) -> Readiness = { Readiness.check(override: $0) },
+        version: String = UpdateCheck.runningVersion,
+        releases: @escaping @Sendable () async -> AppUpdate? = { await UpdateCheck.latest() }
     ) {
         self.store = store
         self.settings = settings
         self.probe = probe
+        self.version = version
+        self.releases = releases
         canvas.onMessage = { [weak self] message in self?.receive(message) }
 
         if store.projects.isEmpty {
@@ -192,6 +213,55 @@ final class AppModel {
     /// say), the banner carries the message instead.
     private func claudeUnavailable(_ error: ClaudeError) {
         checkReadiness(reopening: true, otherwise: error.errorDescription)
+    }
+
+    // MARK: Updates
+
+    /// A published version newer than this copy.
+    var update: AppUpdate? {
+        latestRelease.flatMap { UpdateCheck.isNewer($0.version, than: version) ? $0 : nil }
+    }
+
+    /// The update to point out in the sidebar. One the person waved away stays in Settings only.
+    var updateNotice: AppUpdate? {
+        update.flatMap { $0.version == settings.skippedUpdate ? nil : $0 }
+    }
+
+    /// Asks GitHub for the newest published version. The window asks unprompted when it opens
+    /// and when the app comes back to the front; that happens at most once a day, and not at
+    /// all if the person turned it off. The model never asks by itself, so a test that builds
+    /// one stays off the network.
+    /// - Parameters:
+    ///   - manual: the person asked, so check now whatever the setting and the clock say.
+    ///   - now: the time of asking, which tests move.
+    func checkForUpdate(manual: Bool = false, now: Date = .now) {
+        if !manual {
+            guard settings.checksForUpdates, now >= nextUpdateCheck else { return }
+        }
+        // Until an answer says otherwise, don't ask again in a hurry.
+        nextUpdateCheck = now.addingTimeInterval(UpdateCheck.retryInterval)
+        updateCheck?.cancel()
+        checkingForUpdate = true
+        let releases = releases
+        updateCheck = Task { [weak self] in
+            let latest = await releases()
+            guard let self, !Task.isCancelled else { return }
+            self.checkingForUpdate = false
+            self.updateCheckFailed = latest == nil
+            guard let latest else { return }
+            self.latestRelease = latest
+            self.nextUpdateCheck = now.addingTimeInterval(UpdateCheck.interval)
+        }
+    }
+
+    /// Opens the page the update is downloaded from.
+    func openUpdate() {
+        if let update { NSWorkspace.shared.open(update.page) }
+    }
+
+    /// Stops pointing out this update in the sidebar. The version after it is pointed out again.
+    func skipUpdate() {
+        if let update { settings.skippedUpdate = update.version }
     }
 
     // MARK: Projects

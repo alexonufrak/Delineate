@@ -304,33 +304,33 @@ import Testing
     }
 }
 
+/// What a staged check finds, changeable between checks.
+private nonisolated final class Staged<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Value
+    init(_ value: Value) { stored = value }
+    var value: Value {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
 @MainActor
 @Suite struct SetupCardTests {
     private static let fine = Readiness(path: "/x/claude", version: "2.1.341", missingOptions: [], signedIn: true)
     private static let signedOut = Readiness(path: "/x/claude", version: "2.1.341", missingOptions: [], signedIn: false)
 
     /// A model on its own store and settings, whose readiness check answers from `answer`.
-    private func model(finding first: Readiness) -> (AppModel, Answer) {
+    private func model(finding first: Readiness) -> (AppModel, Staged<Readiness>) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("DelineateTests-\(UUID().uuidString)")
         let suite = "DelineateTests-\(UUID().uuidString)"
-        let answer = Answer(first)
+        let answer = Staged(first)
         let model = AppModel(
             store: ProjectStore(directory: directory),
             settings: AppSettings(defaults: UserDefaults(suiteName: suite)!),
             probe: { _ in answer.value }
         )
         return (model, answer)
-    }
-
-    /// What the staged check finds, changeable between checks.
-    private nonisolated final class Answer: @unchecked Sendable {
-        private let lock = NSLock()
-        private var stored: Readiness
-        init(_ value: Readiness) { stored = value }
-        var value: Readiness {
-            get { lock.withLock { stored } }
-            set { lock.withLock { stored = newValue } }
-        }
     }
 
     @Test func aProblemAtLaunchShowsTheCard() async {
@@ -384,5 +384,165 @@ import Testing
         await model.readinessCheck?.value
         #expect(model.setup == nil)
         #expect(model.notice == "Claude Code isn't signed in.")
+    }
+}
+
+@Suite struct UpdateCheckTests {
+    private func answer(_ json: String) -> AppUpdate? { UpdateCheck.release(in: Data(json.utf8)) }
+
+    @Test func readsTheReleaseGitHubDescribes() {
+        let update = answer(#"{"tag_name": "v1.2.0", "name": "Delineate 1.2.0", "draft": false, "prerelease": false, "html_url": "https://example.com/elsewhere"}"#)
+        #expect(update?.version == "1.2.0")
+        // The page is built from the tag, never taken from the answer.
+        #expect(update?.page.absoluteString == "https://github.com/alexonufrak/Delineate/releases/tag/v1.2.0")
+        #expect(answer(#"{"tag_name": "2.0"}"#)?.version == "2.0")
+    }
+
+    @Test func anAnswerThatIsNotAPublishedVersionSaysNothing() {
+        #expect(answer(#"{"message": "API rate limit exceeded", "documentation_url": "https://docs.github.com"}"#) == nil)
+        #expect(answer(#"{"tag_name": "v1.2.0", "draft": true}"#) == nil)
+        #expect(answer(#"{"tag_name": "v1.2.0", "prerelease": true}"#) == nil)
+        #expect(answer(#"{"tag_name": "v1.2.0-beta.1"}"#) == nil)
+        #expect(answer(#"{"tag_name": "nightly"}"#) == nil)
+        #expect(answer(#"{"tag_name": "v1..2"}"#) == nil)
+        #expect(answer(#"{"tag_name": "v1.2/../../evil"}"#) == nil)
+        #expect(answer("<html>Service unavailable</html>") == nil)
+        #expect(answer("") == nil)
+    }
+
+    @Test func versionsAreComparedByNumberNotByLetter() {
+        #expect(UpdateCheck.isNewer("1.10.0", than: "1.9.0"))
+        #expect(UpdateCheck.isNewer("1.0.1", than: "1.0"))
+        #expect(UpdateCheck.isNewer("2", than: "1.9.9"))
+        #expect(!UpdateCheck.isNewer("1.0", than: "1.0.0"))
+        #expect(!UpdateCheck.isNewer("1.0.0", than: "1.0.0"))
+        #expect(!UpdateCheck.isNewer("1.9.0", than: "1.10.0"))
+        #expect(!UpdateCheck.isNewer("latest", than: "1.0.0"))
+        #expect(!UpdateCheck.isNewer("2.0.0", than: "dev"))
+    }
+}
+
+@MainActor
+@Suite struct UpdateNoticeTests {
+    private static func release(_ version: String) -> AppUpdate {
+        AppUpdate(version: version, page: URL(string: "https://github.com/alexonufrak/Delineate/releases/tag/v\(version)")!)
+    }
+
+    /// A model at version 1.0.0 on its own store and settings, whose update check answers from
+    /// `published` and counts how often it was asked.
+    private func model(published first: AppUpdate?) -> (AppModel, Staged<AppUpdate?>, Staged<Int>) {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("DelineateTests-\(UUID().uuidString)")
+        let suite = "DelineateTests-\(UUID().uuidString)"
+        let published = Staged(first)
+        let asked = Staged(0)
+        let model = AppModel(
+            store: ProjectStore(directory: directory),
+            settings: AppSettings(defaults: UserDefaults(suiteName: suite)!),
+            probe: { _ in Readiness(path: "/x/claude", version: "2.1.341", missingOptions: [], signedIn: true) },
+            version: "1.0.0",
+            releases: {
+                asked.value += 1
+                return published.value
+            }
+        )
+        return (model, published, asked)
+    }
+
+    @Test func aModelNeverAsksByItself() async {
+        let (model, _, asked) = model(published: Self.release("1.1.0"))
+        await model.readinessCheck?.value
+        #expect(asked.value == 0 && model.updateCheck == nil)
+        #expect(model.update == nil && model.latestRelease == nil)
+    }
+
+    @Test func aNewerVersionIsPointedOut() async {
+        let (model, _, _) = model(published: Self.release("1.1.0"))
+        model.checkForUpdate()
+        #expect(model.checkingForUpdate)
+        await model.updateCheck?.value
+        #expect(!model.checkingForUpdate && !model.updateCheckFailed)
+        #expect(model.update?.version == "1.1.0")
+        #expect(model.updateNotice == model.update)
+    }
+
+    @Test func theSameOrAnOlderVersionSaysNothing() async {
+        let (model, published, _) = model(published: Self.release("1.0.0"))
+        model.checkForUpdate(manual: true)
+        await model.updateCheck?.value
+        #expect(model.latestRelease?.version == "1.0.0")
+        #expect(model.update == nil && model.updateNotice == nil)
+
+        published.value = Self.release("0.9.0")
+        model.checkForUpdate(manual: true)
+        await model.updateCheck?.value
+        #expect(model.update == nil)
+    }
+
+    @Test func aVersionWavedAwayStaysQuietUntilTheOneAfter() async {
+        let (model, published, _) = model(published: Self.release("1.1.0"))
+        model.checkForUpdate(manual: true)
+        await model.updateCheck?.value
+        model.skipUpdate()
+        #expect(model.settings.skippedUpdate == "1.1.0")
+        // Settings still offers it; the sidebar no longer brings it up.
+        #expect(model.update?.version == "1.1.0" && model.updateNotice == nil)
+
+        published.value = Self.release("1.2.0")
+        model.checkForUpdate(manual: true)
+        await model.updateCheck?.value
+        #expect(model.updateNotice?.version == "1.2.0")
+    }
+
+    @Test func aCheckThatGetsNoAnswerKeepsWhatWasKnown() async {
+        let (model, published, _) = model(published: Self.release("1.1.0"))
+        model.checkForUpdate(manual: true)
+        await model.updateCheck?.value
+
+        published.value = nil
+        model.checkForUpdate(manual: true)
+        await model.updateCheck?.value
+        #expect(model.updateCheckFailed)
+        #expect(model.update?.version == "1.1.0")
+
+        published.value = Self.release("1.1.0")
+        model.checkForUpdate(manual: true)
+        await model.updateCheck?.value
+        #expect(!model.updateCheckFailed)
+    }
+
+    @Test func unpromptedChecksAreADayApartAndSoonerAfterNoAnswer() async {
+        let (model, published, asked) = model(published: Self.release("1.0.0"))
+        let start = Date(timeIntervalSinceReferenceDate: 800_000_000)
+        func ask(after hours: Double) async {
+            model.checkForUpdate(now: start.addingTimeInterval(hours * 3600))
+            await model.updateCheck?.value
+        }
+
+        await ask(after: 0)
+        await ask(after: 2)
+        await ask(after: 23.9)
+        #expect(asked.value == 1)
+        await ask(after: 24.1)
+        #expect(asked.value == 2)
+
+        // No answer this time, so the next try comes after an hour instead of a day.
+        published.value = nil
+        await ask(after: 49)
+        #expect(asked.value == 3 && model.updateCheckFailed)
+        await ask(after: 49.5)
+        #expect(asked.value == 3)
+        await ask(after: 50.1)
+        #expect(asked.value == 4)
+    }
+
+    @Test func turnedOffNothingIsAskedUnlessThePersonAsks() async {
+        let (model, _, asked) = model(published: Self.release("1.1.0"))
+        model.settings.checksForUpdates = false
+        model.checkForUpdate()
+        #expect(asked.value == 0 && model.updateCheck == nil && !model.checkingForUpdate)
+
+        model.checkForUpdate(manual: true)
+        await model.updateCheck?.value
+        #expect(asked.value == 1 && model.update?.version == "1.1.0")
     }
 }

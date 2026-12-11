@@ -18,6 +18,9 @@ import WebKit
 ///   DELINEATE_READINESS        "notInstalled", "outdated", "notSignedIn" or "ready": stage what the
 ///                              readiness check finds, to look at the setup card on a Mac that is fine
 ///   DELINEATE_READINESS_THEN   stage this answer instead, half a second before the snapshot
+///   DELINEATE_UPDATE           a version such as "9.0.0": stage it as the newest published version, to
+///                              look at the update notice. "none" stages a check that gets no answer
+///   DELINEATE_UPDATE_THEN      stage this answer instead, half a second before the snapshot
 ///   DELINEATE_QUIT             quit after the snapshot
 enum DebugHooks {
     static func canvasDidLoad(_ model: AppModel) {
@@ -29,6 +32,11 @@ enum DebugHooks {
         if let staged = environment["DELINEATE_READINESS"].flatMap(stagedReadiness) {
             model.probe = { _ in staged }
             model.checkReadiness(reopening: true)
+        }
+        if let staged = environment["DELINEATE_UPDATE"] {
+            let release = stagedRelease(staged)
+            model.releases = { release }
+            model.checkForUpdate(manual: true)
         }
         if let output = environment["DELINEATE_SCRIPT"], !output.isEmpty {
             Task { await runScript(model, output: output) }
@@ -124,6 +132,12 @@ enum DebugHooks {
                 model.checkReadiness()
                 try? await Task.sleep(for: .milliseconds(500))
             }
+            if let staged = environment["DELINEATE_UPDATE_THEN"] {
+                let release = stagedRelease(staged)
+                model.releases = { release }
+                model.checkForUpdate(manual: true)
+                try? await Task.sleep(for: .milliseconds(500))
+            }
             if let windowPath = environment["DELINEATE_WINDOW_SHOT"], let view = model.canvas.webView.window?.contentView,
                let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                 view.cacheDisplay(in: view.bounds, to: bitmap)
@@ -138,6 +152,12 @@ enum DebugHooks {
                     "path": model.readiness?.path ?? "",
                     "version": model.readiness?.version ?? "",
                     "problem": model.readiness?.problem?.name ?? "",
+                ],
+                "update": [
+                    "running": model.version,
+                    "available": model.update?.version ?? "",
+                    "noticed": model.updateNotice?.version ?? "",
+                    "unanswered": model.updateCheckFailed,
                 ],
                 "return": returnProbe,
                 "js": scriptResult,
@@ -174,6 +194,12 @@ enum DebugHooks {
         case "ready": return fine
         default: return nil
         }
+    }
+
+    /// What GitHub would say if this were the newest published version, read the way a real
+    /// answer is.
+    private static func stagedRelease(_ version: String) -> AppUpdate? {
+        UpdateCheck.release(in: Data(#"{"tag_name": "v\#(version)"}"#.utf8))
     }
 
     private static func setupName(_ setup: SetupState?) -> String {
@@ -637,6 +663,38 @@ enum DebugHooks {
         check("Claude Code on this Mac passes the readiness check",
               real?.path != nil && real?.version != nil && real?.missingOptions == [] && real?.signedIn == true && model.setup == nil,
               "\(real?.path ?? "not found"), version \(real?.version ?? "?"), missing \(real?.missingOptions ?? ["?"]), signed in \(real?.signedIn.map(String.init) ?? "?")")
+
+        // 19. Updates. A newer published version is pointed out in the sidebar, stays quiet once
+        // waved away, and is pointed out again when the version after it appears. A check that
+        // gets no answer changes nothing. Then the real question, put to GitHub.
+        let realReleases = model.releases
+        let skippedBefore = model.settings.skippedUpdate
+        func published(_ version: String) async -> String {
+            let release = stagedRelease(version)
+            model.releases = { release }
+            model.checkForUpdate(manual: true)
+            await model.updateCheck?.value
+            return "\(model.update?.version ?? "-")/\(model.updateNotice?.version ?? "-")"
+        }
+        var updates: [String] = []
+        updates.append(await published(model.version))
+        updates.append(await published("900.0.0"))
+        model.skipUpdate()
+        updates.append(await published("900.0.0"))
+        updates.append(await published("none"))
+        updates.append(await published("900.1.0"))
+        check("a newer version is pointed out, stays quiet once waved away, and the one after is pointed out again",
+              updates == ["-/-", "900.0.0/900.0.0", "900.0.0/-", "900.0.0/-", "900.1.0/900.1.0"] && !model.updateCheckFailed,
+              "\(updates)")
+        model.settings.skippedUpdate = skippedBefore
+        model.releases = realReleases
+
+        let newest = await UpdateCheck.latest()
+        check("GitHub says which version is the newest",
+              newest != nil && newest?.page.host() == "github.com",
+              "\(newest?.version ?? "no answer") at \(newest?.page.absoluteString ?? "-")")
+        model.checkForUpdate(manual: true)
+        await model.updateCheck?.value
 
         // 9. Export.
         if let drawing = await model.canvas.call("return window.Delineate.exportSVG(id)", arguments: ["id": panel.uuidString]) as? [String: Any] {

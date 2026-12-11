@@ -67,9 +67,13 @@ struct ContentView: View {
         .frame(minWidth: 860, minHeight: 540)
         .onAppear { applyAppearance() }
         .onChange(of: model.settings.appearance) { applyAppearance() }
-        // Back from Terminal, most likely: see whether what was wrong with Claude Code is fixed.
+        // Is a newer version out? Asked once the window is up, and again below when the app
+        // comes back to the front after a day, for a copy that is left open.
+        .task { model.checkForUpdate() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            // Back from Terminal, most likely: see whether what was wrong with Claude Code is fixed.
             if model.readiness?.problem != nil { model.checkReadiness() }
+            model.checkForUpdate()
         }
     }
 
@@ -163,38 +167,22 @@ private struct Sidebar: View {
         // Projects slide into and out of the list instead of jumping.
         .animation(Motion.settle, value: model.store.projects.map(\.id))
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            HStack(spacing: 4) {
-                Button {
-                    model.showingSettings.toggle()
-                } label: {
-                    Image(systemName: "gearshape")
-                        .symbolVariant(model.showingSettings ? .fill : .none)
-                        .rotationEffect(.degrees(model.showingSettings ? 60 : 0))
-                        .foregroundStyle(model.showingSettings ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                        .frame(width: 28, height: 28)
-                        .contentShape(.rect)
-                        .animation(Motion.snap, value: model.showingSettings)
+            VStack(spacing: 0) {
+                if let update = model.updateNotice {
+                    UpdateNotice(update: update)
+                        .padding(.horizontal, 10)
+                        .padding(.top, 8)
+                        .transition(Motion.reduced
+                            ? .opacity
+                            : .asymmetric(
+                                insertion: .scale(scale: 0.9, anchor: .bottom).combined(with: .opacity),
+                                // Leaving is quicker than arriving.
+                                removal: .opacity.combined(with: .scale(scale: 0.97)).animation(.easeIn(duration: 0.17))
+                            ))
                 }
-                .help("Settings (\u{2318},)")
-                .accessibilityLabel("Settings")
-                .pointerStyle(.link)
-
-                Button {
-                    created += 1
-                    model.newProject()
-                } label: {
-                    Label("New Project", systemImage: "plus")
-                        .symbolEffect(.bounce, value: created)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .frame(height: 28)
-                        .contentShape(.rect)
-                }
-                .pointerStyle(.link)
+                bottomBar
             }
-            .buttonStyle(PressableStyle())
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .animation(Motion.reduced ? Motion.smooth : Motion.settle, value: model.updateNotice)
         }
         .overlay(alignment: .trailing) {
             SidebarResizeHandle(width: $settings.sidebarWidth)
@@ -207,6 +195,104 @@ private struct Sidebar: View {
             Button("Delete", role: .destructive) { model.deleteProject(project.id) }
         } message: { _ in
             Text("The canvas and its diagrams move to the Trash.")
+        }
+    }
+
+    /// Settings on the left, a new project on the right.
+    private var bottomBar: some View {
+        HStack(spacing: 4) {
+            Button {
+                model.showingSettings.toggle()
+            } label: {
+                Image(systemName: "gearshape")
+                    .symbolVariant(model.showingSettings ? .fill : .none)
+                    .rotationEffect(.degrees(model.showingSettings ? 60 : 0))
+                    .foregroundStyle(model.showingSettings ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                    .frame(width: 28, height: 28)
+                    .contentShape(.rect)
+                    .animation(Motion.snap, value: model.showingSettings)
+            }
+            .help("Settings (\u{2318},)")
+            .accessibilityLabel("Settings")
+            .pointerStyle(.link)
+
+            Button {
+                created += 1
+                model.newProject()
+            } label: {
+                Label("New Project", systemImage: "plus")
+                    .symbolEffect(.bounce, value: created)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .frame(height: 28)
+                    .contentShape(.rect)
+            }
+            .pointerStyle(.link)
+        }
+        .buttonStyle(PressableStyle())
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+}
+
+/// Sits above the sidebar's bottom bar while a newer version is out. Clicking it opens the page
+/// the update is downloaded from; the cross hides it until the version after. It is a tinted
+/// patch, not glass: the sidebar it sits on is already glass.
+private struct UpdateNotice: View {
+    @Environment(AppModel.self) private var model
+    let update: AppUpdate
+    @State private var landed = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button { model.openUpdate() } label: {
+                // The arrow gives way first in a narrow sidebar, so the words are never cut short.
+                ViewThatFits(in: .horizontal) {
+                    label(withArrow: true)
+                    label(withArrow: false)
+                }
+                .padding(.leading, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .help("Open the download page for Delineate \(update.version)")
+            .accessibilityLabel("Delineate \(update.version) is available. Open the download page.")
+
+            Button("Not Now", systemImage: "xmark") { model.skipUpdate() }
+                .labelStyle(.iconOnly)
+                .font(.system(size: 11, weight: .semibold))
+                .frame(width: 28, height: 28)
+                .contentShape(.rect)
+                .foregroundStyle(.secondary)
+                .help("Hide until the next version")
+                .padding(.trailing, 4)
+        }
+        .buttonStyle(PressableStyle())
+        .pointerStyle(.link)
+        .background(Color.indigo.opacity(0.13), in: .rect(cornerRadius: 12))
+        .onAppear { landed = true }
+    }
+
+    private func label(withArrow: Bool) -> some View {
+        HStack(spacing: 8) {
+            if withArrow {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.title3)
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(.indigo)
+                    .symbolEffect(.bounce, value: landed)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Update available")
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.primary)
+                Text("Get Delineate \(update.version)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .lineLimit(1)
+            .fixedSize()
         }
     }
 }

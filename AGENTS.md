@@ -180,6 +180,27 @@ control needs its own `pointerStyle`. The scripted run audits both halves.
   replaceable: the unit tests and the scripted run stage answers through it, and
   `DELINEATE_READINESS` does the same to look at each state.
 
+## Updates
+
+- The app says a newer version exists and opens its page. It never downloads, installs or
+  replaces anything. Builds are not notarized, so an updater that swapped the app in place
+  would be the wrong thing to build until they are.
+- `UpdateCheck` asks GitHub for the latest release of `UpdateCheck.repository` and compares
+  version numbers part by part. Like the readiness check it is advice: an answer that can't be
+  fetched or read (offline, a rate limit, a draft, a tag that isn't a version) says nothing
+  and leaves the last good answer in place.
+- The page that gets opened is built from the repository and a tag that has been checked to
+  be only digits, dots and a "v". Never open an address taken from the answer.
+- The model never asks by itself. The window asks when it opens and when the app comes back
+  to the front (`ContentView`), and `checkForUpdate` keeps that to once a day, or once an hour
+  after no answer. So a test that builds an `AppModel` stays off the network, and stages what
+  GitHub says through `AppModel.releases`. `DELINEATE_UPDATE` does the same for a look at it.
+- The sidebar note is for an update the person has not waved away (`updateNotice`); Settings
+  always shows the finding (`update`). The note is a tinted patch, not glass, because the
+  sidebar under it is already glass. Its arrow gives way before its words in a narrow sidebar.
+- The request sends nothing about the person. Keep it that way: no identifiers, no counts,
+  no cookies. The switch in Settings turns the unprompted check off; Check Now still works.
+
 ## Mockups
 
 Prototype HTML is written by Claude and is untrusted. It runs in a sandboxed frame with a

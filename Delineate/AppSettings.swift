@@ -35,6 +35,10 @@ final class AppSettings {
     /// The wave that crosses the canvas when Claude finishes a first drawing or a prototype.
     var completionWave: Bool { didSet { defaults.set(completionWave, forKey: "completionWave") } }
     var sidebarWidth: Double { didSet { defaults.set(sidebarWidth, forKey: "sidebarWidth") } }
+    /// Whether to ask GitHub, about once a day, if a newer version has been published.
+    var checksForUpdates: Bool { didSet { defaults.set(checksForUpdates, forKey: "checksForUpdates") } }
+    /// A newer version the person chose not to be reminded of in the sidebar. Empty for none.
+    var skippedUpdate: String { didSet { defaults.set(skippedUpdate, forKey: "skippedUpdate") } }
 
     var typingPause: Duration { Self.paces.first { $0.id == pace }?.pause ?? .milliseconds(650) }
 
@@ -49,5 +53,7 @@ final class AppSettings {
         completionWave = defaults.object(forKey: "completionWave") as? Bool ?? true
         let width = defaults.double(forKey: "sidebarWidth")
         sidebarWidth = Self.sidebarWidths.contains(width) ? width : 224
+        checksForUpdates = defaults.object(forKey: "checksForUpdates") as? Bool ?? true
+        skippedUpdate = defaults.string(forKey: "skippedUpdate") ?? ""
     }
 }

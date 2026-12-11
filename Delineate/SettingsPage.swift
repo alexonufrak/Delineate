@@ -19,7 +19,7 @@ struct SettingsPage: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Settings")
                         .font(.system(size: 30, weight: .bold))
-                    Text("How Delineate draws, looks and finds Claude Code.")
+                    Text("How Delineate draws, looks, finds Claude Code and stays up to date.")
                         .foregroundStyle(.secondary)
                 }
 
@@ -87,6 +87,25 @@ struct SettingsPage: View {
                         }
                     }
                 }
+
+                SettingsSection("Updates", detail: "New versions are published on GitHub. Delineate never installs one by itself.") {
+                    UpdateRow()
+
+                    Toggle(isOn: $settings.checksForUpdates) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Check automatically").fontWeight(.medium)
+                            Text("About once a day, Delineate asks GitHub whether a newer version is out. Nothing about you or your work is sent.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .toggleStyle(.switch)
+                    .pointerStyle(.link)
+                    // Turned back on: catch up now instead of at the next launch.
+                    .onChange(of: settings.checksForUpdates) { _, on in
+                        if on { model.checkForUpdate() }
+                    }
+                }
             }
             .frame(maxWidth: 620, alignment: .leading)
             .padding(.horizontal, 40)
@@ -147,6 +166,85 @@ private struct ReadinessRow: View {
         case .passed: AnyShapeStyle(.green)
         case .failed: AnyShapeStyle(.orange)
         case .unknown: AnyShapeStyle(.tertiary)
+        }
+    }
+}
+
+/// Which version this copy is, whether a newer one is out, and a way to ask now.
+private struct UpdateRow: View {
+    @Environment(AppModel.self) private var model
+
+    private enum Finding: Equatable {
+        case available(String), newest, checking, unanswered, unchecked
+    }
+
+    private var finding: Finding {
+        if let update = model.update { return .available(update.version) }
+        if model.checkingForUpdate { return .checking }
+        if model.updateCheckFailed { return .unanswered }
+        return model.latestRelease == nil ? .unchecked : .newest
+    }
+
+    var body: some View {
+        let finding = finding
+
+        HStack(spacing: 10) {
+            Image(systemName: symbol(for: finding))
+                .font(.title3)
+                .foregroundStyle(tint(for: finding))
+                .contentTransition(.symbolEffect(.replace))
+                .symbolEffect(.bounce, value: finding == .newest)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title(for: finding))
+                    .fontWeight(.medium)
+                Text(detail(for: finding))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            if case .available = finding {
+                Button("Download") { model.openUpdate() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.indigo)
+                    .pointerStyle(.link)
+                    .transition(.opacity)
+            }
+            Button("Check Now") { model.checkForUpdate(manual: true) }
+                .disabled(model.checkingForUpdate)
+                .pointerStyle(.link)
+        }
+        .animation(Motion.smooth, value: finding)
+    }
+
+    private func title(for finding: Finding) -> String {
+        if case .available(let version) = finding { return "Delineate \(version) is available" }
+        return "Delineate \(model.version)"
+    }
+
+    private func detail(for finding: Finding) -> String {
+        switch finding {
+        case .available: "You have \(model.version)."
+        case .newest: "This is the newest version."
+        case .checking: "Checking\u{2026}"
+        case .unanswered: "GitHub didn\u{2019}t answer. Try again in a while."
+        case .unchecked: "Not checked yet."
+        }
+    }
+
+    private func symbol(for finding: Finding) -> String {
+        switch finding {
+        case .available: "arrow.down.circle.fill"
+        case .newest: "checkmark.circle.fill"
+        case .checking, .unanswered, .unchecked: "circle.dashed"
+        }
+    }
+
+    private func tint(for finding: Finding) -> AnyShapeStyle {
+        switch finding {
+        case .available: AnyShapeStyle(Color.indigo)
+        case .newest: AnyShapeStyle(.green)
+        case .checking, .unanswered, .unchecked: AnyShapeStyle(.tertiary)
         }
     }
 }
