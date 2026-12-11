@@ -226,9 +226,13 @@ from the main frame only). Keep all four.
 ## Releasing
 
 - A version is released by pushing a tag. Set `MARKETING_VERSION` and raise
-  `CURRENT_PROJECT_VERSION` in `project.yml`, run `xcodegen generate`, commit and push, then
-  `git tag v<version>` and push the tag. `.github/workflows/release.yml` tests, builds, zips and
-  publishes it. The run stops if the tag is not `v` plus the app's version.
+  `CURRENT_PROJECT_VERSION` in `project.yml`, run `xcodegen generate`, add a `## <version>`
+  entry to `CHANGELOG.md`, commit and push, then `git tag v<version>` and push the tag.
+  `.github/workflows/release.yml` tests, builds, zips and publishes it. The run stops if the
+  tag is not `v` plus the app's version, or if the changelog has no entry for it.
+- Write the changelog entry for the person using the app, not for whoever reads the code. It
+  becomes the "What's new" at the top of the release page, and that page is where the update
+  note in the app sends people.
 - Running that workflow by hand (`gh workflow run release.yml`) does the same build and keeps
   the zip with the run without publishing. Use it to try a change to the workflow before tagging.
 - The workflow pins the Xcode it builds with. Keep it in step with the Xcode the app is
@@ -236,8 +240,8 @@ from the main frame only). Keep all four.
 - The asset is always named `Delineate.zip`, because the README links to
   `releases/latest/download/Delineate.zip`. Don't put the version in the file name.
 - Builds are ad-hoc signed and not notarized, so a downloaded copy needs "Open Anyway" once.
-  The install steps people read on a release come from `.github/release-notes.md`; keep them
-  and the README's Download section saying the same thing.
+  The install steps people read on a release come from `.github/release-notes.md`, below the
+  changelog entry; keep them and the README's Download section saying the same thing.
 
 ## Checking your work
 

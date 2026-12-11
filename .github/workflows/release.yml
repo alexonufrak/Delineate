@@ -46,6 +46,20 @@ jobs:
             exit 1
           fi
 
+      # The release page is where the app's update note sends people, so it has to say what
+      # changed. That comes from this version's entry in CHANGELOG.md, followed by the install steps.
+      - name: Write the release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          awk -v version="$VERSION" '/^## / { found = ($2 == version); next } found { print }' CHANGELOG.md > whats-new.md
+          if ! grep -q '[^[:space:]]' whats-new.md; then
+            echo "::error::CHANGELOG.md has no entry for $VERSION. Add a \"## $VERSION\" section that says what changed."
+            exit 1
+          fi
+          { echo "## What's new"; cat whats-new.md; echo; cat .github/release-notes.md; } > release-notes.md
+          cat release-notes.md
+
       # The app includes a Metal shader, which Xcode compiles with a separately installed toolchain.
       - name: Install the Metal toolchain
         run: xcodebuild -downloadComponent MetalToolchain
@@ -107,5 +121,5 @@ jobs:
           gh release create "$GITHUB_REF_NAME" Delineate.zip \
             --verify-tag \
             --title "Delineate $VERSION" \
-            --notes-file .github/release-notes.md \
+            --notes-file release-notes.md \
             --generate-notes

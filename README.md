@@ -100,7 +100,7 @@ The Xcode project is generated from `project.yml` with [XcodeGen](https://github
 
 Run the tests with `xcodebuild -project Delineate.xcodeproj -scheme Delineate -derivedDataPath build test`.
 
-Releases are built by GitHub, not by hand: pushing a version tag runs `.github/workflows/release.yml`, which tests, builds and publishes the zip. The steps are under "Releasing" in `AGENTS.md`.
+Releases are built by GitHub, not by hand: pushing a version tag runs `.github/workflows/release.yml`, which tests, builds and publishes the zip, with that version's entry in `CHANGELOG.md` as the release notes. The steps are under "Releasing" in `AGENTS.md`.
 
 ## How it works
 
